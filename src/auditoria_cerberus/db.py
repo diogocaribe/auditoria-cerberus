@@ -6,6 +6,7 @@
 
 import datetime as dt
 import json
+import re
 from typing import Any, LiteralString, cast
 
 import pandas as pd
@@ -28,9 +29,24 @@ TABELA_POR_TIPO = {
 GEOMETRIA_FILTROS = {
     "Todos": "",
     "Com pontos": "a.pontos is not null",
+    "Mais de 3 pontos": "st_numgeometries(a.pontos) > 3",
     "Com polígonos": "a.poligonos is not null",
     "Sem geometria": "a.pontos is null and a.poligonos is null",
 }
+
+
+# Datuns em que o mapa pode ser exibido (nome na tela -> SRID). As geometrias ficam
+# gravadas em SIRGAS 2000 (4674); a conversão é feita só na leitura (st_transform).
+DATUM_PADRAO = "SIRGAS 2000"
+DATUNS = {
+    "SIRGAS 2000": 4674,
+    "SAD 69": 4618,
+    "WGS 84": 4326,
+    "Córrego Alegre": 4225,  # EPSG "Corrego Alegre 1970-72"
+}
+# Datuns oferecidos em cada camada do mapa.
+DATUNS_EXTRACAO = ("SIRGAS 2000", "SAD 69", "WGS 84")
+DATUNS_CERBERUS = ("SIRGAS 2000", "SAD 69", "WGS 84", "Córrego Alegre")
 
 
 def _consultar(sql: LiteralString, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -123,8 +139,15 @@ def listar_processos(
     if somente_erro_llm:
         condicoes.append("x.erro_llm is not null")
     if busca.strip():
-        condicoes.append("(x.processo_id = %(busca)s or s.numero ilike %(busca_like)s)")
         termo = busca.strip()
+        alternativas = ["x.processo_id = %(busca)s", "s.numero ilike %(busca_like)s"]
+        # Número SEI (046.0535.2022.0025120-88): compara só os dígitos, que é como
+        # num_procedimento_sei fica gravado; aceita com ou sem pontuação.
+        digitos = re.sub(r"\D", "", termo)
+        if len(digitos) == 20:
+            alternativas.append("s.num_procedimento_sei = %(busca_sei)s")
+            params["busca_sei"] = digitos
+        condicoes.append("(" + " or ".join(alternativas) + ")")
         params["busca"] = termo
         params["busca_like"] = "%" + termo.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
     where = ("where " + " and ".join(condicoes)) if condicoes else ""
@@ -155,7 +178,7 @@ def dados_cerberus(processo_id: str) -> dict[str, Any]:
         select processo_id, numero, sigla_tipo, tipo_auto, data_formacao, uf, municipio,
                codigo_ibge, num_procedimento_sei, numero_sei, link_sei, qtd_documentos_sei,
                emitido, fundamento_legal, disposicao_infringida, descricao, qtd_pontos,
-               texto_auto_infracao, st_asgeojson(geom) as geom, atualizado_em
+               texto_auto_infracao, atualizado_em
           from silver.auto_infracao
          where processo_id = %(p)s
         """,
@@ -182,11 +205,8 @@ def dados_cerberus(processo_id: str) -> dict[str, Any]:
         """,
         {"p": processo_id},
     )
-    registro = auto[0] if auto else {}
-    if registro:
-        registro["geom"] = _geojson(registro["geom"])
     return {
-        "auto": registro,
+        "auto": auto[0] if auto else {},
         "clientes": pd.DataFrame(clientes),
         "coordenadas": pd.DataFrame(coordenadas),
     }
@@ -201,7 +221,6 @@ def dados_extraidos(processo_id: str) -> dict[str, Any]:
                v.dt_constatacao, v.hr_constatacao, v.gravidade, v.conduta, v.autuado_nome,
                v.endereco_autuado, v.local_infracao, v.municipio_infracao, v.area_hectare,
                v.nro_lacre, v.especie_citada, v.sistema_referencia_espacial,
-               st_asgeojson(v.pontos) as pontos, st_asgeojson(v.poligonos) as poligonos,
                v.modelo, v.erro_llm, v.alertas, v.extraido_em,
                x.campos_regex, x.campos_llm, x.resposta
           from auto_infracao.vw_auto_infracao v
@@ -213,8 +232,6 @@ def dados_extraidos(processo_id: str) -> dict[str, Any]:
     if not auto:
         return {}
     registro = auto[0]
-    registro["pontos"] = _geojson(registro["pontos"])
-    registro["poligonos"] = _geojson(registro["poligonos"])
     auto_id = registro["id"]
 
     detalhes: dict[str, Any] = {}
@@ -269,3 +286,117 @@ def dados_extraidos(processo_id: str) -> dict[str, Any]:
         "exigencias": pd.DataFrame(exigencias),
         "coordenadas": pd.DataFrame(coordenadas),
     }
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=200)
+def geometrias(
+    processo_id: str,
+    datum_extracao: str = DATUM_PADRAO,
+    datum_cerberus: str = DATUM_PADRAO,
+) -> dict[str, dict[str, Any] | None]:
+    """Geometrias do processo em GeoJSON, convertidas só na leitura.
+
+    - ``pontos`` e ``poligonos``: extraídos do texto do auto, em ``datum_extracao``;
+    - ``cerberus``: pontos cadastrados no Cerberus, em ``datum_cerberus``.
+    """
+    # O SRID nunca vem livre da tela: datum fora das opções da camada é recusado.
+    if datum_extracao not in DATUNS_EXTRACAO or datum_cerberus not in DATUNS_CERBERUS:
+        raise KeyError(f"Datum não oferecido: {datum_extracao!r} / {datum_cerberus!r}")
+    params = {"p": processo_id, "srid_ext": DATUNS[datum_extracao], "srid_cer": DATUNS[datum_cerberus]}
+    linhas = _consultar(
+        """
+        select st_asgeojson(st_transform(a.pontos, %(srid_ext)s::int)) as pontos,
+               st_asgeojson(st_transform(a.poligonos, %(srid_ext)s::int)) as poligonos,
+               st_asgeojson(st_transform(s.geom, %(srid_cer)s::int)) as cerberus
+          from silver.auto_infracao s
+          left join auto_infracao.vw_auto_infracao a on a.processo_id = s.processo_id
+         where s.processo_id = %(p)s
+        """,
+        params,
+    )
+    linha = linhas[0] if linhas else {}
+    return {chave: _geojson(linha.get(chave)) for chave in ("pontos", "poligonos", "cerberus")}
+
+
+# O texto do auto diz que as coordenadas delimitam uma área (polígono, vértices…).
+REGEX_TEXTO_AREA = r"(poligon|v[ée]rtice|delimitad|coordenadas[^.;]{0,40}da [áa]rea|[áa]rea[^.;]{0,80}coordenadas)"
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=200)
+def poligono_dos_pontos(processo_id: str, datum_extracao: str = DATUM_PADRAO) -> dict[str, Any] | None:
+    """Polígono montado a partir dos pontos extraídos, para autos sem polígono.
+
+    Só se aplica quando a extração tem mais de um ponto e nenhum polígono (``None``
+    caso contrário). Os pontos são lidos já em ``datum_extracao``, os mesmos do mapa.
+    Tenta, nesta ordem: a ordem em que aparecem no texto, a ordem angular em volta do
+    centro (desfaz a maioria dos contornos cruzados) e a envoltória convexa.
+
+    Devolve ``geom`` (GeoJSON ou ``None`` se não deu para montar), ``metodo``,
+    ``n_pontos``, ``n_distintos``, ``area_ha`` e ``texto_indica_area``.
+    """
+    if datum_extracao not in DATUNS_EXTRACAO:
+        raise KeyError(f"Datum não oferecido: {datum_extracao!r}")
+    linhas = _consultar(
+        """
+        with base as (
+            select st_transform(a.pontos, %(srid)s::int)                    as pontos,
+                   st_numgeometries(a.pontos)                               as n_pontos,
+                   coalesce(s.texto_auto_infracao ~* %(regex)s, false)      as texto_indica_area
+              from auto_infracao.vw_auto_infracao a
+              join silver.auto_infracao s on s.processo_id = a.processo_id
+             where a.processo_id = %(p)s
+               and st_numgeometries(a.pontos) > 1
+               and a.poligonos is null
+        ),
+        aneis as (
+            select -- na ordem em que as coordenadas aparecem no texto
+                   st_removerepeatedpoints(st_makeline(d.geom order by d.path[1]))          as linha_texto,
+                   -- em volta do centro
+                   st_removerepeatedpoints(st_makeline(d.geom order by st_azimuth(st_centroid(b.pontos), d.geom),
+                                                                       d.path[1]))         as linha_angular,
+                   count(distinct st_asbinary(d.geom))                                      as n_distintos
+              from base b
+             cross join lateral st_dump(b.pontos) d
+        ),
+        candidatos as (
+            select n.n_distintos,
+                   case when n.n_distintos >= 3 then st_makepolygon(st_removerepeatedpoints(
+                        st_addpoint(n.linha_texto, st_startpoint(n.linha_texto)))) end      as p_texto,
+                   case when n.n_distintos >= 3 then st_makepolygon(st_removerepeatedpoints(
+                        st_addpoint(n.linha_angular, st_startpoint(n.linha_angular)))) end  as p_angular,
+                   st_convexhull(b.pontos)                                                  as p_convexo
+              from aneis n, base b
+        ),
+        escolha as (
+            select c.n_distintos,
+                   case
+                       when c.n_distintos < 3 then null
+                       when st_issimple(st_exteriorring(c.p_texto)) and st_area(c.p_texto) > 0 then c.p_texto
+                       when st_issimple(st_exteriorring(c.p_angular)) and st_area(c.p_angular) > 0 then c.p_angular
+                       when geometrytype(c.p_convexo) = 'POLYGON' then c.p_convexo
+                   end as geom,
+                   case
+                       when c.n_distintos < 3 then 'menos de 3 pontos distintos'
+                       when st_issimple(st_exteriorring(c.p_texto)) and st_area(c.p_texto) > 0 then 'ordem do texto'
+                       when st_issimple(st_exteriorring(c.p_angular)) and st_area(c.p_angular) > 0
+                           then 'ordem angular (texto cruzava)'
+                       when geometrytype(c.p_convexo) = 'POLYGON' then 'envoltória convexa'
+                       else 'pontos colineares'
+                   end as metodo
+              from candidatos c
+        )
+        select st_asgeojson(x.geom) as geom,
+               x.metodo,
+               b.n_pontos,
+               x.n_distintos,
+               round((st_area(x.geom::geography) / 10000)::numeric, 4) as area_ha,
+               b.texto_indica_area
+          from base b, escolha x
+        """,
+        {"p": processo_id, "srid": DATUNS[datum_extracao], "regex": REGEX_TEXTO_AREA},
+    )
+    if not linhas:
+        return None
+    linha = dict(linhas[0])
+    linha["geom"] = _geojson(linha["geom"])
+    return linha

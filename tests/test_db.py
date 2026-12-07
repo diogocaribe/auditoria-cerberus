@@ -14,3 +14,75 @@ def test_consultar_modulo_usa_a_classe(monkeypatch):
     assert db._consultar("select sigla") == [{"sigla": "AIMU"}]
     conn.commit.assert_called_once()
     conn.close.assert_called_once()
+
+
+def test_geometrias_converte_para_o_datum_na_leitura(monkeypatch):
+    chamadas = []
+
+    def consultar(sql, params=None):
+        chamadas.append((sql, params))
+        return [{"pontos": '{"type":"MultiPoint","coordinates":[[-38.5,-13.0]]}', "poligonos": None, "cerberus": None}]
+
+    monkeypatch.setattr(db, "_consultar", consultar)
+    geoms = db.geometrias.__wrapped__("123", "SAD 69", "WGS 84")
+
+    sql, params = chamadas[0]
+    assert "st_transform" in sql
+    assert params == {"p": "123", "srid_ext": 4618, "srid_cer": 4326}
+    assert geoms["pontos"]["coordinates"] == [[-38.5, -13.0]]
+    assert geoms["poligonos"] is None and geoms["cerberus"] is None
+
+
+def test_geometrias_recusa_datum_desconhecido():
+    import pytest
+
+    with pytest.raises(KeyError):
+        db.geometrias.__wrapped__("123", "Córrego Alegre", "SIRGAS 2000")
+
+
+def test_geometrias_cerberus_em_corrego_alegre(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(db, "_consultar", lambda sql, params=None: chamadas.append(params) or [])
+
+    db.geometrias.__wrapped__("123", "SIRGAS 2000", "Córrego Alegre")
+    assert chamadas[0]["srid_cer"] == 4225
+
+
+def test_poligono_dos_pontos_le_no_datum_exibido(monkeypatch):
+    chamadas = []
+
+    def consultar(sql, params=None):
+        chamadas.append((sql, params))
+        return [{
+            "geom": '{"type":"Polygon","coordinates":[[[-38,-13],[-38,-12.9],[-37.9,-12.9],[-38,-13]]]}',
+            "metodo": "ordem do texto", "n_pontos": 3, "n_distintos": 3,
+            "area_ha": 1.0, "texto_indica_area": True,
+        }]
+
+    monkeypatch.setattr(db, "_consultar", consultar)
+    resultado = db.poligono_dos_pontos.__wrapped__("123", "SAD 69")
+
+    sql, params = chamadas[0]
+    assert "st_transform" in sql and "a.poligonos is null" in sql
+    assert params["srid"] == 4618 and params["regex"] == db.REGEX_TEXTO_AREA
+    assert resultado["geom"]["type"] == "Polygon"
+
+
+def test_poligono_dos_pontos_sem_candidato(monkeypatch):
+    monkeypatch.setattr(db, "_consultar", lambda sql, params=None: [])
+    assert db.poligono_dos_pontos.__wrapped__("123") is None
+
+
+def test_poligono_dos_pontos_recusa_datum_desconhecido():
+    import pytest
+
+    with pytest.raises(KeyError):
+        db.poligono_dos_pontos.__wrapped__("123", "Córrego Alegre")
+
+
+def test_filtro_mais_de_tres_pontos(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(db, "_consultar", lambda sql, params=None: chamadas.append(sql) or [])
+
+    db.listar_processos.__wrapped__((), "Mais de 3 pontos", False, False, "")
+    assert "st_numgeometries(a.pontos) > 3" in chamadas[0]

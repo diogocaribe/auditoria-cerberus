@@ -115,6 +115,11 @@ def formatar(valor: Any) -> str:
     return str(valor).translate(_MARKDOWN_ESPECIAIS).replace("\n", " ")
 
 
+def numero_br(valor: float | Decimal, casas: int) -> str:
+    """Número com separadores brasileiros (1.234,56)."""
+    return f"{valor:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def ficha(
     campos: dict[str, Any],
     *,
@@ -230,8 +235,8 @@ with st.sidebar:
         key="filtro_formacao",
     )
     busca = st.text_input(
-        "Processo ou número do auto",
-        placeholder="Ex.: 0000321561 ou AIMU-0021",
+        "Processo, número do auto ou número SEI",
+        placeholder="Ex.: 0000321561, AIMU-0021 ou 046.0535.2022.0025120-88",
         key="filtro_busca",
     )
 
@@ -415,19 +420,77 @@ with col_extraido:
 
 with col_mapa:
     st.subheader(":material/map: Mapa", divider="gray")
-    ext = extraido.get("auto", {}) if extraido else {}
+    # Datum por camada: cada origem (extração e Cerberus) tem o seu seletor, exibido só
+    # quando o processo tem geometria dela. A escolha fica em "datuns" para sobreviver à
+    # troca de processo (o Streamlit apaga o estado de widgets que deixam de ser exibidos).
+    datuns = st.session_state.setdefault("datuns", {"extracao": db.DATUM_PADRAO, "cerberus": db.DATUM_PADRAO})
+    for camada in datuns:
+        if f"datum_{camada}" in st.session_state:  # valor do seletor (já com o último clique)
+            datuns[camada] = st.session_state[f"datum_{camada}"]
+
+    geoms = do_banco(db.geometrias, processo_id, datuns["extracao"], datuns["cerberus"])
+    seletores = {
+        "extracao": (
+            "Datum da extração", "pontos e polígonos extraídos do texto",
+            db.DATUNS_EXTRACAO, geoms["pontos"] or geoms["poligonos"],
+        ),
+        "cerberus": (
+            "Datum do Cerberus", "coordenadas cadastradas no Cerberus",
+            db.DATUNS_CERBERUS, geoms["cerberus"],
+        ),
+    }
+    with st.container(horizontal=True):
+        for camada, (rotulo, descricao, opcoes_datum, tem_geometria) in seletores.items():
+            if tem_geometria:
+                st.segmented_control(
+                    rotulo,
+                    options=list(opcoes_datum),
+                    default=datuns[camada],
+                    required=True,
+                    key=f"datum_{camada}",
+                    help=f"Datum das {descricao}. Só para exibição: o banco continua em SIRGAS 2000.",
+                )
+
+    # Auto com vários pontos e sem polígono: monta um polígono com os pontos exibidos.
+    montado = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"])
+
     html_mapa, contagem = montar_mapa(
-        ext.get("pontos"),
-        ext.get("poligonos"),
-        cerberus["auto"].get("geom") if cerberus["auto"] else None,
+        geoms["pontos"],
+        geoms["poligonos"],
+        geoms["cerberus"],
         altura=ALTURA_PAINEL - 60,
+        datum_extracao=datuns["extracao"],
+        datum_cerberus=datuns["cerberus"],
+        poligono_montado=montado["geom"] if montado else None,
     )
-    st.caption(
-        f":blue[● Pontos extraídos: {contagem['pontos_extraidos']}] · "
-        f":orange[■ Polígonos extraídos: {contagem['poligonos_extraidos']}] · "
-        f"◌ Coordenadas do Cerberus (tracejado): {contagem['pontos_cerberus']}"
-    )
-    if not any(contagem.values()):
+    legenda = [
+        f":blue[● Pontos extraídos: {contagem['pontos_extraidos']}]",
+        f":orange[■ Polígonos extraídos: {contagem['poligonos_extraidos']}]",
+        f"◌ Coordenadas do Cerberus (tracejado): {contagem['pontos_cerberus']}",
+    ]
+    if contagem["poligonos_montados"]:
+        legenda.append(":violet[▭ Polígono montado dos pontos]")
+    if contagem["maior_distancia_m"] is not None:
+        legenda.append(f":red[┈ Maior distância: {numero_br(contagem['maior_distancia_m'], 0)} m]")
+    st.caption(" · ".join(legenda))
+
+    if montado:
+        if montado["geom"]:
+            area_texto = extraido["auto"].get("area_hectare") if extraido else None
+            st.caption(
+                f"**Polígono montado** a partir de {montado['n_distintos']} pontos distintos "
+                f"({montado['metodo']}): {numero_br(montado['area_ha'], 4)} ha"
+                + (f" · área no texto: {formatar(area_texto)} ha" if area_texto not in (None, "") else "")
+                + ("" if montado["texto_indica_area"]
+                   else " · o texto não diz que os pontos delimitam uma área")
+            )
+        else:
+            st.caption(
+                f"Auto com {montado['n_pontos']} pontos e sem polígono, mas não dá para montar um: "
+                f"{montado['metodo']}."
+            )
+
+    if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
         st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")
     st.iframe(
         html_mapa,
