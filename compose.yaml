@@ -1,0 +1,29 @@
+services:
+  app:
+    build: .
+    image: auditoria-cerberus:dev
+    ports:
+      - "${APP_PORT:-8502}:8501"
+    volumes:
+      # Código montado para recarregar ao salvar, sem rebuild
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./.streamlit:/app/.streamlit
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Dentro da rede "inema" o banco é acessado pelo nome do container
+      PG_HOST: postgres
+      PG_PORT: "5432"
+    networks:
+      - inema
+    command: >
+      streamlit run src/auditoria_cerberus/app.py
+      --server.address=0.0.0.0
+      --server.runOnSave=true
+      --server.fileWatcherType=poll
+
+networks:
+  inema:
+    external: true

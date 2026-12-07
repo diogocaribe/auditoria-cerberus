@@ -1,0 +1,14 @@
+[server]
+headless = true
+port = 8501
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Barra superior só com o essencial (sem menu de desenvolvedor)
+toolbarMode = "minimal"
+
+[theme]
+# Recuo entre a barra superior e o conteúdo (padrão ~6rem)
+paddingTop = "0.5rem"
