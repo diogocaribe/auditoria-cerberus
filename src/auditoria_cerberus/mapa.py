@@ -86,7 +86,7 @@ def montar_mapa(
     ``datum_cerberus``; os datuns só aparecem nos tooltips.
     O mapa não reprojeta nada: coordenadas são desenhadas como vêm.
 
-    ``poligono_montado`` é o polígono montado a partir dos pontos extraídos (em
+    ``poligono_montado`` são os polígonos montados a partir dos pontos extraídos (em
     ``datum_extracao``); com ``mostrar_poligono_montado=False`` a camada vem desligada.
     A maior distância é medida entre todos os pontos desenhados (extraídos e do
     Cerberus), já nos datuns exibidos.
@@ -122,8 +122,10 @@ def montar_mapa(
     camada_poligonos.add_to(mapa)
 
     if aneis_montados:
-        camada_montado = folium.FeatureGroup(name="Polígono montado dos pontos", show=mostrar_poligono_montado)
-        for anel in aneis_montados:
+        camada_montado = folium.FeatureGroup(
+            name=f"Polígonos montados dos pontos ({len(aneis_montados)})", show=mostrar_poligono_montado
+        )
+        for i, anel in enumerate(aneis_montados, start=1):
             folium.Polygon(
                 anel,
                 color=COR_POLIGONO_MONTADO,
@@ -131,7 +133,7 @@ def montar_mapa(
                 dash_array="6 4",
                 fill=True,
                 fill_opacity=0.15,
-                tooltip=f"Polígono montado dos pontos ({len(anel) - 1} vértices)",
+                tooltip=f"Polígono montado {i} ({len(anel) - 1} vértices)",
             ).add_to(camada_montado)
         camada_montado.add_to(mapa)
 

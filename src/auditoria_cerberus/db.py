@@ -323,19 +323,30 @@ REGEX_TEXTO_AREA = r"(poligon|v[ée]rtice|delimitad|coordenadas[^.;]{0,40}da [á
 
 
 @st.cache_data(ttl=600, show_spinner=False, max_entries=200)
-def poligono_dos_pontos(processo_id: str, datum_extracao: str = DATUM_PADRAO) -> dict[str, Any] | None:
-    """Polígono montado a partir dos pontos extraídos, para autos sem polígono.
+def poligono_dos_pontos(
+    processo_id: str,
+    datum_extracao: str = DATUM_PADRAO,
+    n_poligonos: int = 1,
+) -> dict[str, Any] | None:
+    """Polígonos montados a partir dos pontos extraídos, para autos sem polígono.
 
     Só se aplica quando a extração tem mais de um ponto e nenhum polígono (``None``
     caso contrário). Os pontos são lidos já em ``datum_extracao``, os mesmos do mapa.
-    Tenta, nesta ordem: a ordem em que aparecem no texto, a ordem angular em volta do
-    centro (desfaz a maioria dos contornos cruzados) e a envoltória convexa.
 
-    Devolve ``geom`` (GeoJSON ou ``None`` se não deu para montar), ``metodo``,
-    ``n_pontos``, ``n_distintos``, ``area_ha`` e ``texto_indica_area``.
+    Com ``n_poligonos`` > 1, a sequência de pontos (na ordem do texto) é dividida nos
+    ``n_poligonos - 1`` maiores saltos entre pontos consecutivos: cada trecho vira um
+    polígono. Em cada um tenta, nesta ordem: a ordem do texto, a ordem angular em volta
+    do centro (desfaz a maioria dos contornos cruzados) e a envoltória convexa.
+
+    Devolve ``geom`` (MultiPolygon GeoJSON, ou ``None`` se nenhum deu para montar),
+    ``n_pontos``, ``n_distintos``, ``area_ha`` (soma), ``texto_indica_area`` e
+    ``grupos``: uma linha por polígono pedido, com ``grupo``, ``n_distintos``,
+    ``metodo``, ``area_ha`` e ``geom``.
     """
     if datum_extracao not in DATUNS_EXTRACAO:
         raise KeyError(f"Datum não oferecido: {datum_extracao!r}")
+    if n_poligonos < 1:
+        raise ValueError(f"Número de polígonos inválido: {n_poligonos!r}")
     linhas = _consultar(
         """
         with base as (
@@ -348,27 +359,53 @@ def poligono_dos_pontos(processo_id: str, datum_extracao: str = DATUM_PADRAO) ->
                and st_numgeometries(a.pontos) > 1
                and a.poligonos is null
         ),
-        aneis as (
-            select -- na ordem em que as coordenadas aparecem no texto
-                   st_removerepeatedpoints(st_makeline(d.geom order by d.path[1]))          as linha_texto,
-                   -- em volta do centro
-                   st_removerepeatedpoints(st_makeline(d.geom order by st_azimuth(st_centroid(b.pontos), d.geom),
-                                                                       d.path[1]))         as linha_angular,
-                   count(distinct st_asbinary(d.geom))                                      as n_distintos
+        pontos as (
+            -- salto: distância até o ponto anterior, na ordem do texto
+            select d.path[1] as ordem, d.geom,
+                   st_distance(d.geom::geography, (lag(d.geom) over (order by d.path[1]))::geography) as salto
               from base b
              cross join lateral st_dump(b.pontos) d
         ),
+        cortes as (
+            -- os (n - 1) maiores saltos separam um polígono do seguinte
+            select ordem, geom,
+                   (salto > 0 and row_number() over (order by salto desc nulls last, ordem) < %(n)s) as corta
+              from pontos
+        ),
+        grupos as (
+            select ordem, geom,
+                   1 + sum(corta::int) over (order by ordem) as grupo
+              from cortes
+        ),
+        centros as (
+            select g.*,
+                   st_setsrid(st_makepoint(avg(st_x(geom)) over w, avg(st_y(geom)) over w), st_srid(geom)) as centro
+              from grupos g
+            window w as (partition by grupo)
+        ),
+        aneis as (
+            select grupo,
+                   st_collect(geom order by ordem)                                          as pontos,
+                   -- na ordem em que as coordenadas aparecem no texto
+                   st_removerepeatedpoints(st_makeline(geom order by ordem))                as linha_texto,
+                   -- em volta do centro do grupo
+                   st_removerepeatedpoints(st_makeline(geom order by st_azimuth(centro, geom), ordem))
+                                                                                            as linha_angular,
+                   count(distinct st_asbinary(geom))                                        as n_distintos
+              from centros
+             group by grupo
+        ),
         candidatos as (
-            select n.n_distintos,
+            select n.grupo, n.n_distintos,
                    case when n.n_distintos >= 3 then st_makepolygon(st_removerepeatedpoints(
                         st_addpoint(n.linha_texto, st_startpoint(n.linha_texto)))) end      as p_texto,
                    case when n.n_distintos >= 3 then st_makepolygon(st_removerepeatedpoints(
                         st_addpoint(n.linha_angular, st_startpoint(n.linha_angular)))) end  as p_angular,
-                   st_convexhull(b.pontos)                                                  as p_convexo
-              from aneis n, base b
+                   st_convexhull(n.pontos)                                                  as p_convexo
+              from aneis n
         ),
         escolha as (
-            select c.n_distintos,
+            select c.grupo, c.n_distintos,
                    case
                        when c.n_distintos < 3 then null
                        when st_issimple(st_exteriorring(c.p_texto)) and st_area(c.p_texto) > 0 then c.p_texto
@@ -385,18 +422,30 @@ def poligono_dos_pontos(processo_id: str, datum_extracao: str = DATUM_PADRAO) ->
                    end as metodo
               from candidatos c
         )
-        select st_asgeojson(x.geom) as geom,
+        select x.grupo,
+               st_asgeojson(x.geom) as geom,
                x.metodo,
                b.n_pontos,
                x.n_distintos,
                round((st_area(x.geom::geography) / 10000)::numeric, 4) as area_ha,
                b.texto_indica_area
           from base b, escolha x
+         order by x.grupo
         """,
-        {"p": processo_id, "srid": DATUNS[datum_extracao], "regex": REGEX_TEXTO_AREA},
+        {"p": processo_id, "srid": DATUNS[datum_extracao], "regex": REGEX_TEXTO_AREA, "n": n_poligonos},
     )
     if not linhas:
         return None
-    linha = dict(linhas[0])
-    linha["geom"] = _geojson(linha["geom"])
-    return linha
+    grupos = [
+        {k: linha[k] for k in ("grupo", "n_distintos", "metodo", "area_ha")} | {"geom": _geojson(linha["geom"])}
+        for linha in linhas
+    ]
+    montados = [g["geom"]["coordinates"] for g in grupos if g["geom"]]
+    return {
+        "geom": {"type": "MultiPolygon", "coordinates": montados} if montados else None,
+        "n_pontos": linhas[0]["n_pontos"],
+        "n_distintos": sum(g["n_distintos"] for g in grupos),
+        "area_ha": sum(g["area_ha"] for g in grupos if g["area_ha"] is not None) if montados else None,
+        "texto_indica_area": linhas[0]["texto_indica_area"],
+        "grupos": grupos,
+    }

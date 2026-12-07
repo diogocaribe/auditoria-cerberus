@@ -451,8 +451,23 @@ with col_mapa:
                     help=f"Datum das {descricao}. Só para exibição: o banco continua em SIRGAS 2000.",
                 )
 
-    # Auto com vários pontos e sem polígono: monta um polígono com os pontos exibidos.
-    montado = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"])
+    # Auto com vários pontos e sem polígono: monta polígonos com os pontos exibidos.
+    # Quem confere indica quantas áreas o texto descreve (cada uma precisa de 3 pontos).
+    n_pontos = len((geoms["pontos"] or {}).get("coordinates") or [])
+    n_poligonos = 1
+    if n_pontos >= 6 and not geoms["poligonos"]:
+        n_poligonos = st.number_input(
+            "Polígonos a montar com os pontos",
+            min_value=1,
+            max_value=n_pontos // 3,
+            value=1,
+            step=1,
+            key=f"n_poligonos_{processo_id}",
+            help="Os pontos, na ordem do texto, são divididos nos maiores saltos entre pontos "
+            "consecutivos; cada trecho vira um polígono.",
+            width=260,
+        )
+    montado = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"], int(n_poligonos))
 
     html_mapa, contagem = montar_mapa(
         geoms["pontos"],
@@ -469,26 +484,24 @@ with col_mapa:
         f"◌ Coordenadas do Cerberus (tracejado): {contagem['pontos_cerberus']}",
     ]
     if contagem["poligonos_montados"]:
-        legenda.append(":violet[▭ Polígono montado dos pontos]")
+        legenda.append(f":violet[▭ Polígonos montados dos pontos: {contagem['poligonos_montados']}]")
     if contagem["maior_distancia_m"] is not None:
         legenda.append(f":red[┈ Maior distância: {numero_br(contagem['maior_distancia_m'], 0)} m]")
     st.caption(" · ".join(legenda))
 
     if montado:
+        area_texto = extraido["auto"].get("area_hectare") if extraido else None
         if montado["geom"]:
-            area_texto = extraido["auto"].get("area_hectare") if extraido else None
             st.caption(
-                f"**Polígono montado** a partir de {montado['n_distintos']} pontos distintos "
-                f"({montado['metodo']}): {numero_br(montado['area_ha'], 4)} ha"
+                f"**Área montada:** {numero_br(montado['area_ha'], 4)} ha"
                 + (f" · área no texto: {formatar(area_texto)} ha" if area_texto not in (None, "") else "")
-                + ("" if montado["texto_indica_area"]
-                   else " · o texto não diz que os pontos delimitam uma área")
+                + ("" if montado["texto_indica_area"] else " · o texto não diz que os pontos delimitam uma área")
             )
         else:
-            st.caption(
-                f"Auto com {montado['n_pontos']} pontos e sem polígono, mas não dá para montar um: "
-                f"{montado['metodo']}."
-            )
+            st.caption(f"Auto com {montado['n_pontos']} pontos e sem polígono, mas não dá para montar um.")
+        for g in montado["grupos"]:
+            area = f": {numero_br(g['area_ha'], 4)} ha" if g["area_ha"] is not None else ""
+            st.caption(f"Polígono {g['grupo']} · {g['n_distintos']} pontos distintos · {g['metodo']}{area}")
 
     if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
         st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")

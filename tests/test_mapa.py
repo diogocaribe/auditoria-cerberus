@@ -27,5 +27,5 @@ def test_mapa_mede_a_distancia_entre_todos_os_pontos_exibidos():
 
     assert contagem["maior_distancia_m"] == pytest.approx(111_195, rel=1e-3)
     assert contagem["poligonos_montados"] == 1
-    assert "Polígono montado dos pontos" in html
+    assert "Polígono montado 1 (3 vértices)" in html
     assert "Maior distância entre os pontos exibidos" in html
