@@ -205,7 +205,7 @@ def test_filtro_mais_de_tres_pontos(monkeypatch):
     monkeypatch.setattr(db, "_consultar", lambda sql, params=None: chamadas.append(sql) or [])
 
     db.listar_processos.__wrapped__((), "Mais de 3 pontos", False, False, "")
-    assert "st_numgeometries(a.pontos) > 3" in chamadas[0]
+    assert "st_numgeometries(a.pontos) > 3 and a.poligonos is null" in chamadas[0]
 
 
 def test_filtro_pontos_e_poligonos(monkeypatch):
@@ -323,3 +323,11 @@ def test_busca_numero_de_seis_digitos_tenta_processo_e_sei(monkeypatch):
     assert params["busca_processo"] == "0000323401"
     assert params["busca_sei"] == "%323401%"
     assert sql.count(" or ") >= 3
+
+
+def test_filtro_com_pontos(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(db, "_consultar", lambda sql, params=None: chamadas.append(sql) or [])
+
+    db.listar_processos.__wrapped__((), "Com pontos", False, False, "")
+    assert "st_numgeometries(a.pontos) <= 2 and a.poligonos is null" in chamadas[0]
