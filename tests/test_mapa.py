@@ -27,5 +27,16 @@ def test_mapa_mede_a_distancia_entre_todos_os_pontos_exibidos():
 
     assert contagem["maior_distancia_m"] == pytest.approx(111_195, rel=1e-3)
     assert contagem["poligonos_montados"] == 1
-    assert "Polígono montado 1 (3 vértices)" in html
+    assert "Rascunho: polígono 1 (3 vértices)" in html
     assert "Maior distância entre os pontos exibidos" in html
+
+
+def test_mapa_abre_so_na_camada_de_fundo_escolhida():
+    import re
+
+    for satelite in (False, True):
+        html, _ = montar_mapa(None, None, None, altura=300, base_satelite=satelite)
+        urls = dict(re.findall(r'var (tile_layer_\w+) = L\.tileLayer\(\s*"([^"]+)', html))
+        ligadas = [urls[t] for t in re.findall(r"(tile_layer_\w+)\.addTo", html)]
+        assert len(ligadas) == 1
+        assert ("arcgisonline" in ligadas[0]) is satelite

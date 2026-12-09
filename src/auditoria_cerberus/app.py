@@ -1,4 +1,4 @@
-"""Tela de verificação da extração dos autos de infração do Cerberus (somente leitura)."""
+"""Tela de verificação da extração dos autos de infração do Cerberus."""
 
 import datetime as dt
 from decimal import Decimal
@@ -11,7 +11,9 @@ import streamlit as st
 
 from auditoria_cerberus.infra import db
 from auditoria_cerberus.destaque import Resultado, destacar, situacao
+from auditoria_cerberus import montagem as montagem_mod
 from auditoria_cerberus.mapa import montar_mapa
+
 ALTURA_PAINEL = 820
 
 st.set_page_config(
@@ -448,27 +450,179 @@ with col_mapa:
                     help=f"Datum das {descricao}. Só para exibição: o banco continua em SIRGAS 2000.",
                 )
 
-    # O mapa fica acima dos controles e das legendas, mas depende do número de
-    # polígonos escolhido abaixo dele: reserva o lugar agora e desenha no fim.
+    # O mapa e a legenda ficam acima dos controles, mas dependem das respostas da
+    # validação abaixo deles: reserva os lugares agora e desenha no fim.
     lugar_mapa = st.container()
+    lugar_legenda = st.container()
 
-    # Auto com vários pontos e sem polígono: monta polígonos com os pontos exibidos.
-    # Quem confere indica quantas áreas o texto descreve (cada uma precisa de 3 pontos).
+    # A validação depende do arranjo do que foi extraído do texto.
     n_pontos = len((geoms["pontos"] or {}).get("coordinates") or [])
-    n_poligonos = 1
-    if n_pontos >= 6 and not geoms["poligonos"]:
+    tem_poligono = bool(geoms["poligonos"])
+    montagem: dict[str, Any] | None = None  # polígonos montados dos pontos, se for o caso
+
+    def pergunta(rotulo: str, opcoes: list[str], chave: str, ajuda: str | None = None) -> str | None:
+        # Resposta guardada por processo: voltar a um processo mostra o que já foi respondido.
+        return st.segmented_control(rotulo, options=opcoes, key=f"{chave}_{processo_id}", help=ajuda)
+
+    def coerencia_com_terreno() -> None:
+        pergunta(
+            "O polígono tem relação com o terreno?", ["Sim", "Não"], "geom_poligono_terreno",
+            "Veja na imagem de satélite se o contorno acompanha o que aparece no terreno "
+            "(área desmatada, cerca, construção…).",
+        )
+        pergunta(
+            "Os pontos têm coerência com o terreno?" if n_pontos > 1 else "O ponto tem coerência com o terreno?",
+            ["Sim", "Não"], "geom_ponto_terreno",
+            "Veja na imagem de satélite se o ponto cai no local descrito no auto.",
+        )
+
+    def montar_poligono(sugerido: dict[str, Any], *, passo_a_passo: bool) -> dict[str, Any]:
+        """Rascunho dos polígonos montados com os pontos, editável na tela.
+
+        ``passo_a_passo`` (auto com pontos e polígono): número de polígonos, depois a
+        ordem dos vértices e por último as coordenadas, cada um com a sua pergunta.
+        Sem ele (auto só com pontos): número de polígonos e uma tabela única de edição.
+        """
+        if passo_a_passo:
+            st.markdown("**1. Número de polígonos**")
+        maximo = max(1, n_pontos // 3)
+        # Sugestão automática: um polígono por área numerada no texto, ou um só.
+        automatico = min(maximo, len(sugerido["grupos"])) if sugerido["por_area"] else 1
         n_poligonos = st.number_input(
-            "Polígonos a montar com os pontos",
+            "Quantos polígonos os pontos formam?",
             min_value=1,
-            max_value=n_pontos // 3,
-            value=1,
+            max_value=maximo,
+            value=automatico,
             step=1,
             key=f"n_poligonos_{processo_id}",
-            help="Os pontos, na ordem do texto, são divididos nos maiores saltos entre pontos "
-            "consecutivos; cada trecho vira um polígono.",
+            help="Os pontos, na ordem do texto, são divididos nos maiores saltos entre "
+            "pontos consecutivos; cada trecho vira um polígono (cada um precisa de 3 pontos).",
             width=260,
         )
-    montado = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"], int(n_poligonos))
+        if n_poligonos != automatico:
+            sugerido = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"], int(n_poligonos)) or sugerido
+        vertices = montagem_mod.tabela_vertices(geoms["pontos"], sugerido["grupos"])
+        # As edições valem para um número de polígonos e um datum: mudando, recomeçam.
+        sufixo = f"{processo_id}_{n_poligonos}_{datuns['extracao']}"
+        colunas = {
+            "ponto": st.column_config.NumberColumn("Ponto", help="Número do ponto extraído (tooltip do mapa)"),
+            "poligono": st.column_config.NumberColumn("Polígono", min_value=1, max_value=int(n_poligonos), step=1),
+            "ordem": st.column_config.NumberColumn(
+                "Ordem", min_value=1, step=1, help="Posição do vértice no contorno. Vazio: fora do polígono."
+            ),
+            "latitude": st.column_config.NumberColumn("Latitude", format="%.6f", min_value=-90.0, max_value=90.0),
+            "longitude": st.column_config.NumberColumn("Longitude", format="%.6f", min_value=-180.0, max_value=180.0),
+        }
+
+        if not passo_a_passo:
+            st.markdown("**Coordenadas do rascunho**")
+            st.caption("Edite polígono, ordem ou coordenada: o rascunho do mapa acompanha a tabela.")
+            vertices = st.data_editor(
+                vertices,
+                column_config=colunas,
+                disabled=["ponto"],
+                hide_index=True,
+                num_rows="fixed",
+                key=f"editor_rascunho_{sufixo}",
+                alt="Pontos extraídos com o polígono e a ordem no rascunho, todos editáveis",
+            )
+            return _fechar_montagem(vertices)
+
+        st.markdown("**2. Ordem dos vértices**")
+        ordem_ok = pergunta(
+            "A ordem dos vértices está correta?", ["Sim", "Não"], "geom_ordem_ok",
+            "O contorno roxo do mapa liga os pontos na ordem da tabela. Se ele cruza a si "
+            "mesmo ou pula pontos, corrija a ordem.",
+        )
+        if ordem_ok == "Não":
+            vertices = st.data_editor(
+                vertices,
+                column_config=colunas,
+                disabled=["ponto", "latitude", "longitude"],
+                hide_index=True,
+                num_rows="fixed",
+                key=f"editor_ordem_{sufixo}",
+                alt="Vértices dos polígonos montados: polígono e ordem editáveis",
+            )
+
+        st.markdown("**3. Coordenadas**")
+        coordenada_errada = pergunta(
+            "Alguma coordenada está muito errada?", ["Sim", "Não"], "geom_coordenada_errada",
+            "Corrija a latitude ou a longitude do ponto que caiu longe dos demais "
+            f"(em {datuns['extracao']}, o datum do mapa).",
+        )
+        if coordenada_errada == "Sim":
+            vertices = st.data_editor(
+                vertices,
+                column_config=colunas,
+                disabled=["ponto", "poligono", "ordem"],
+                hide_index=True,
+                num_rows="fixed",
+                key=f"editor_coordenadas_{sufixo}",
+                alt="Vértices dos polígonos montados: latitude e longitude editáveis",
+            )
+
+        return _fechar_montagem(vertices)
+
+    def _fechar_montagem(vertices: pd.DataFrame) -> dict[str, Any]:
+        resultado = montagem_mod.montar(vertices)
+        if not resultado["geom"]:
+            st.warning("Nenhum polígono fecha: cada um precisa de 3 vértices que não estejam em linha.")
+        for g in resultado["grupos"]:
+            if g["simples"] is False:
+                st.warning(f"O contorno do polígono {g['grupo']} cruza a si mesmo: confira a ordem dos vértices.")
+        st.button(
+            "Finalizar e salvar",
+            icon=":material/save:",
+            type="primary",
+            disabled=True,
+            help="Ainda não disponível: gravará os polígonos montados no banco.",
+        )
+        return resultado
+
+    def pontos_formam_poligono(sugerido: dict[str, Any] | None, ajuda: str) -> str | None:
+        """Pergunta se os pontos geram polígono; ``None`` também quando não há como montar."""
+        if not sugerido or not sugerido["geom"]:
+            st.caption(
+                f"Os pontos não formam polígono ({n_pontos} ponto(s): são precisos 3 distintos, fora de uma linha)."
+            )
+            return None
+        return pergunta("Os pontos podem gerar um polígono?", ["Sim", "Não"], "geom_pontos_formam", ajuda)
+
+    if n_pontos and tem_poligono:
+        with st.container(border=True):
+            st.markdown("**:material/rule: Validação das geometrias · pontos e polígono**")
+            # Com polígono, a sugestão divide os pontos pelos saltos (as áreas do texto são do polígono).
+            sugerido = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"])
+            formam = pontos_formam_poligono(
+                sugerido, "Confira no texto se os pontos delimitam uma área além do polígono extraído."
+            )
+            if formam == "Sim" and sugerido:
+                montagem = montar_poligono(sugerido, passo_a_passo=True)
+            elif formam == "Não" or not sugerido or not sugerido["geom"]:
+                coerencia_com_terreno()
+    elif tem_poligono:
+        with st.container(border=True):
+            st.markdown("**:material/rule: Validação das geometrias · só polígono**")
+            correto = pergunta(
+                "O polígono está correto de acordo com o terreno?", ["Sim", "Não"], "geom_poligono_correto",
+                "Veja na imagem de satélite se o contorno acompanha o que aparece no terreno.",
+            )
+            if correto == "Não":
+                st.caption("As coordenadas do polígono são mantidas como estão.")
+    elif n_pontos > 1:
+        with st.container(border=True):
+            st.markdown("**:material/rule: Validação das geometrias · pontos**")
+            sugerido = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"])
+            formam = pontos_formam_poligono(
+                sugerido, "Confira no texto se os pontos delimitam uma área (vértices, poligonal…)."
+            )
+            if formam == "Sim" and sugerido:
+                montagem = montar_poligono(sugerido, passo_a_passo=False)
+            elif formam == "Não":
+                st.caption("Ficam só os pontos, como estão no banco.")
+    elif n_pontos:
+        st.info("Auto com um único ponto: a avaliação é feita em outro fluxo.", icon=":material/alt_route:")
 
     html_mapa, contagem = montar_mapa(
         geoms["pontos"],
@@ -477,7 +631,8 @@ with col_mapa:
         altura=ALTURA_PAINEL - 60,
         datum_extracao=datuns["extracao"],
         datum_cerberus=datuns["cerberus"],
-        poligono_montado=montado["geom"] if montado else None,
+        poligono_montado=montagem["geom"] if montagem else None,
+        base_satelite=tem_poligono or n_pontos > 1,
     )
     legenda = [
         f":blue[● Pontos extraídos: {contagem['pontos_extraidos']}]",
@@ -485,24 +640,21 @@ with col_mapa:
         f"◌ Coordenadas do Cerberus (tracejado): {contagem['pontos_cerberus']}",
     ]
     if contagem["poligonos_montados"]:
-        legenda.append(f":violet[▭ Polígonos montados dos pontos: {contagem['poligonos_montados']}]")
+        legenda.append(f":violet[▭ Rascunho dos polígonos: {contagem['poligonos_montados']}]")
     if contagem["maior_distancia_m"] is not None:
         legenda.append(f":red[┈ Maior distância: {numero_br(contagem['maior_distancia_m'], 0)} m]")
-    st.caption(" · ".join(legenda))
 
-    if montado:
-        area_texto = extraido["auto"].get("area_hectare") if extraido else None
-        if montado["geom"]:
+    with lugar_legenda:
+        st.caption(" · ".join(legenda))
+        if montagem and montagem["geom"]:
+            area_texto = extraido["auto"].get("area_hectare") if extraido else None
             st.caption(
-                f"**Área montada:** {numero_br(montado['area_ha'], 4)} ha"
+                f"**Área do rascunho:** {numero_br(montagem['area_ha'], 4)} ha"
                 + (f" · área no texto: {formatar(area_texto)} ha" if area_texto not in (None, "") else "")
-                + ("" if montado["texto_indica_area"] else " · o texto não diz que os pontos delimitam uma área")
             )
-        else:
-            st.caption(f"Auto com {montado['n_pontos']} pontos e sem polígono, mas não dá para montar um.")
-        for g in montado["grupos"]:
-            area = f": {numero_br(g['area_ha'], 4)} ha" if g["area_ha"] is not None else ""
-            st.caption(f"Polígono {g['grupo']} · {g['n_distintos']} pontos distintos · {g['metodo']}{area}")
+            for g in montagem["grupos"]:
+                area = f": {numero_br(g['area_ha'], 4)} ha" if g["area_ha"] is not None else " (não fecha)"
+                st.caption(f"Polígono {g['grupo']} do rascunho · {g['n_vertices']} vértices{area}")
 
     with lugar_mapa:
         if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):

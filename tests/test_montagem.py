@@ -1,0 +1,79 @@
+import pandas as pd
+import pytest
+
+from auditoria_cerberus.montagem import area_ha, contorno_simples, montar, tabela_vertices
+
+# Quadrado de ~111 m de lado perto do equador, mais um ponto no meio.
+QUADRADO = [(0.0, 0.0), (0.001, 0.0), (0.001, 0.001), (0.0, 0.001)]
+
+
+def _multipoint(coords):
+    return {"type": "MultiPoint", "coordinates": [list(c) for c in coords]}
+
+
+def _poligono(coords):
+    return {"type": "Polygon", "coordinates": [[list(c) for c in [*coords, coords[0]]]]}
+
+
+def test_tabela_liga_vertices_aos_pontos():
+    pontos = _multipoint([*QUADRADO, (0.0005, 0.0005)])
+    # contorno sugerido começa pelo 3º ponto
+    grupos = [{"grupo": 1, "geom": _poligono(QUADRADO[2:] + QUADRADO[:2])}]
+
+    df = tabela_vertices(pontos, grupos)
+
+    assert df["ponto"].tolist() == [1, 2, 3, 4, 5]
+    assert df["ordem"].tolist()[:4] == [3, 4, 1, 2]
+    assert df["poligono"].tolist()[:4] == [1, 1, 1, 1]
+    assert pd.isna(df.loc[4, "poligono"]) and pd.isna(df.loc[4, "ordem"])  # interior: fora
+    assert df.loc[0, ["latitude", "longitude"]].tolist() == [0.0, 0.0]
+
+
+def test_tabela_ponto_repetido_fica_fora():
+    pontos = _multipoint([*QUADRADO, QUADRADO[0]])
+    df = tabela_vertices(pontos, [{"grupo": 1, "geom": _poligono(QUADRADO)}])
+    assert df["ordem"].tolist()[:4] == [1, 2, 3, 4]
+    assert pd.isna(df.loc[4, "ordem"])
+
+
+def test_area_de_um_quadrado():
+    # 0,001° ≈ 111,2 m: ~1,236 ha
+    assert area_ha(QUADRADO) == pytest.approx(1.236, rel=0.005)
+
+
+def test_contorno_cruzado_nao_e_simples():
+    assert contorno_simples(QUADRADO)
+    assert not contorno_simples([QUADRADO[0], QUADRADO[2], QUADRADO[1], QUADRADO[3]])
+
+
+def _vertices(linhas):
+    return pd.DataFrame(linhas, columns=["ponto", "poligono", "ordem", "latitude", "longitude"])
+
+
+def test_montar_respeita_a_ordem_editada():
+    df = _vertices([(i, 1, o, lat, lon) for i, (o, (lon, lat)) in enumerate(zip([1, 3, 2, 4], QUADRADO), 1)])
+    resultado = montar(df)
+    grupo = resultado["grupos"][0]
+    assert grupo["n_vertices"] == 4 and grupo["simples"] is False  # ordem trocada cruza o contorno
+    assert resultado["geom"]["coordinates"][0][0][1] == [0.001, 0.001]
+
+
+def test_montar_varios_poligonos_e_linhas_fora():
+    linhas = [(i, 1, i, lat, lon) for i, (lon, lat) in enumerate(QUADRADO, 1)]
+    linhas += [(5, 2, 1, 1.0, 1.0), (6, 2, 2, 1.0, 1.001), (7, None, None, 5.0, 5.0)]
+    resultado = montar(_vertices(linhas))
+    assert [g["grupo"] for g in resultado["grupos"]] == [1, 2]
+    assert resultado["grupos"][1]["area_ha"] is None  # só 2 vértices: não fecha
+    assert len(resultado["geom"]["coordinates"]) == 1
+    assert resultado["area_ha"] == pytest.approx(resultado["grupos"][0]["area_ha"])
+
+
+def test_montar_coordenada_corrigida_muda_a_area():
+    linhas = [(i, 1, i, lat, lon) for i, (lon, lat) in enumerate(QUADRADO, 1)]
+    original = montar(_vertices(linhas))["area_ha"]
+    linhas[2] = (3, 1, 3, 0.002, 0.002)
+    assert montar(_vertices(linhas))["area_ha"] > original
+
+
+def test_montar_sem_vertices():
+    assert montar(_vertices([]))["geom"] is None

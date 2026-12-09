@@ -79,6 +79,7 @@ def montar_mapa(
     datum_cerberus: str = "SIRGAS 2000",
     poligono_montado: dict[str, Any] | None = None,
     mostrar_poligono_montado: bool = True,
+    base_satelite: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Devolve o HTML do mapa e um resumo das feições desenhadas.
 
@@ -88,6 +89,7 @@ def montar_mapa(
 
     ``poligono_montado`` são os polígonos montados a partir dos pontos extraídos (em
     ``datum_extracao``); com ``mostrar_poligono_montado=False`` a camada vem desligada.
+    Com ``base_satelite``, o mapa abre na imagem de satélite (para conferir o terreno).
     A maior distância é medida entre todos os pontos desenhados (extraídos e do
     Cerberus), já nos datuns exibidos.
     """
@@ -104,9 +106,10 @@ def montar_mapa(
         control_scale=True,
         height=altura,
     )
-    folium.TileLayer("OpenStreetMap", name="OpenStreetMap").add_to(mapa)
+    # Só a camada de fundo escolhida começa ligada (as duas ligadas: a última cobre a outra).
+    folium.TileLayer("OpenStreetMap", name="OpenStreetMap", show=not base_satelite).add_to(mapa)
     folium.TileLayer(
-        _ESRI_IMAGERY, name="Imagem de satélite (Esri)", attr="Tiles © Esri", max_zoom=19
+        _ESRI_IMAGERY, name="Imagem de satélite (Esri)", attr="Tiles © Esri", max_zoom=19, show=base_satelite
     ).add_to(mapa)
 
     camada_poligonos = folium.FeatureGroup(name=f"Polígonos extraídos ({len(aneis)})")
@@ -123,7 +126,7 @@ def montar_mapa(
 
     if aneis_montados:
         camada_montado = folium.FeatureGroup(
-            name=f"Polígonos montados dos pontos ({len(aneis_montados)})", show=mostrar_poligono_montado
+            name=f"Rascunho dos polígonos ({len(aneis_montados)})", show=mostrar_poligono_montado
         )
         for i, anel in enumerate(aneis_montados, start=1):
             folium.Polygon(
@@ -133,7 +136,7 @@ def montar_mapa(
                 dash_array="6 4",
                 fill=True,
                 fill_opacity=0.15,
-                tooltip=f"Polígono montado {i} ({len(anel) - 1} vértices)",
+                tooltip=f"Rascunho: polígono {i} ({len(anel) - 1} vértices)",
             ).add_to(camada_montado)
         camada_montado.add_to(mapa)
 

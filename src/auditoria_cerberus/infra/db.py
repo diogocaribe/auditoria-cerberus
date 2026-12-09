@@ -31,6 +31,8 @@ GEOMETRIA_FILTROS = {
     "Com pontos": "a.pontos is not null",
     "Mais de 3 pontos": "st_numgeometries(a.pontos) > 3",
     "Com polígonos": "a.poligonos is not null",
+    "Só polígonos": "a.poligonos is not null and a.pontos is null",
+    "Pontos e polígonos": "a.pontos is not null and a.poligonos is not null",
     "Sem geometria": "a.pontos is null and a.poligonos is null",
 }
 
@@ -53,6 +55,11 @@ def _consultar(sql: LiteralString, params: dict[str, Any] | None = None) -> list
     # Uma conexão por consulta: o volume é baixo e os resultados ficam em cache.
     with ConexaoCerberusPostgres() as banco:
         return banco.consultar(sql, params)
+
+
+def _like(termo: str) -> str:
+    """Padrão LIKE que acha ``termo`` em qualquer parte, com os curingas escapados."""
+    return "%" + termo.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
 
 
 def _geojson(valor: str | None) -> dict[str, Any] | None:
@@ -140,17 +147,28 @@ def listar_processos(
         condicoes.append("x.erro_llm is not null")
     if busca.strip():
         termo = busca.strip()
-        alternativas = ["x.processo_id = %(busca)s", "s.numero ilike %(busca_like)s"]
-        # Número SEI (046.0535.2022.0025120-88): compara só os dígitos, que é como
-        # num_procedimento_sei fica gravado; aceita com ou sem pontuação.
-        digitos = re.sub(r"\D", "", termo)
-        if len(digitos) == 20:
-            alternativas.append("s.num_procedimento_sei = %(busca_sei)s")
-            params["busca_sei"] = digitos
-        condicoes.append("(" + " or ".join(alternativas) + ")")
+        alternativas = [
+            "x.processo_id = %(busca)s",
+            "s.numero ilike %(busca_like)s",
+            "s.numero_sei ilike %(busca_like)s",
+        ]
         params["busca"] = termo
-        params["busca_like"] = "%" + termo.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
+        params["busca_like"] = _like(termo)
+        digitos = re.sub(r"\D", "", termo)
+        # Processo só com dígitos: aceita sem os zeros à esquerda (323401 -> 0000323401).
+        if termo.isdigit() and len(termo) <= 10:
+            alternativas.append("x.processo_id = %(busca_processo)s")
+            params["busca_processo"] = termo.zfill(10)
+        # Número SEI (046.0535.2022.0025120-88): compara só os dígitos, que é como
+        # num_procedimento_sei fica gravado; aceita com ou sem pontuação e trechos
+        # (a partir de 6 dígitos, para não casar com qualquer número curto).
+        if len(digitos) >= 6:
+            alternativas.append("s.num_procedimento_sei like %(busca_sei)s")
+            params["busca_sei"] = _like(digitos)
+        condicoes.append("(" + " or ".join(alternativas) + ")")
     where = ("where " + " and ".join(condicoes)) if condicoes else ""
+    # Na busca, o processo de número exato vem antes dos que só contêm o termo.
+    primeiro = "x.processo_id = %(busca_processo)s desc, " if "busca_processo" in params else ""
     linhas = _consultar(
         cast(LiteralString, f"""
         select x.processo_id, s.numero, a.sigla_tipo,
@@ -160,7 +178,7 @@ def listar_processos(
           join auto_infracao.extracao x on x.id = a.extracao_id
           join silver.auto_infracao s on s.processo_id = x.processo_id
           {where}
-         order by x.processo_id
+         order by {primeiro}x.processo_id
          limit %(limite)s
         """),
         params,
@@ -322,43 +340,44 @@ def geometrias(
 REGEX_TEXTO_AREA = r"(poligon|v[ée]rtice|delimitad|coordenadas[^.;]{0,40}da [áa]rea|[áa]rea[^.;]{0,80}coordenadas)"
 
 
-@st.cache_data(ttl=600, show_spinner=False, max_entries=200)
-def poligono_dos_pontos(
-    processo_id: str,
-    datum_extracao: str = DATUM_PADRAO,
-    n_poligonos: int = 1,
-) -> dict[str, Any] | None:
-    """Polígonos montados a partir dos pontos extraídos, para autos sem polígono.
+def ponto_por_area(coordenadas: list[dict[str, Any]], n_pontos: int) -> list[tuple[int, int]] | None:
+    """Liga as coordenadas do texto, com a ``area`` numerada, aos pontos do auto.
 
-    Só se aplica quando a extração tem mais de um ponto e nenhum polígono (``None``
-    caso contrário). Os pontos são lidos já em ``datum_extracao``, os mesmos do mapa.
+    ``coordenadas`` são as linhas de ``coordenada_extraida`` (na ordem do id) de um auto
+    sem polígono. Refaz a ordem em que a extração monta ``pontos``: os pares do tipo
+    ponto, depois os vértices agrupados por área (vértice sem área fica na do anterior),
+    sem repetição. O par repetido é reconhecido pelo texto da latitude e da longitude.
 
-    Com ``n_poligonos`` > 1, a sequência de pontos (na ordem do texto) é dividida nos
-    ``n_poligonos - 1`` maiores saltos entre pontos consecutivos: cada trecho vira um
-    polígono. Em cada um tenta, nesta ordem: a ordem do texto, a ordem angular em volta
-    do centro (desfaz a maioria dos contornos cruzados) e a envoltória convexa.
-
-    Devolve ``geom`` (MultiPolygon GeoJSON, ou ``None`` se nenhum deu para montar),
-    ``n_pontos``, ``n_distintos``, ``area_ha`` (soma), ``texto_indica_area`` e
-    ``grupos``: uma linha por polígono pedido, com ``grupo``, ``n_distintos``,
-    ``metodo``, ``area_ha`` e ``geom``.
+    Devolve ``(índice do ponto, área)``, de 1 em diante, para cada coordenada com área,
+    na ordem do texto (o par que se repete, como o que fecha o contorno, aparece de
+    novo). ``None`` se as coordenadas têm menos de duas áreas ou se a conta não bate com
+    os ``n_pontos`` gravados (algum par não converteu ou dois textos dão o mesmo ponto).
     """
-    if datum_extracao not in DATUNS_EXTRACAO:
-        raise KeyError(f"Datum não oferecido: {datum_extracao!r}")
-    if n_poligonos < 1:
-        raise ValueError(f"Número de polígonos inválido: {n_poligonos!r}")
-    linhas = _consultar(
-        """
-        with base as (
-            select st_transform(a.pontos, %(srid)s::int)                    as pontos,
-                   st_numgeometries(a.pontos)                               as n_pontos,
-                   coalesce(s.texto_auto_infracao ~* %(regex)s, false)      as texto_indica_area
-              from auto_infracao.vw_auto_infracao a
-              join silver.auto_infracao s on s.processo_id = a.processo_id
-             where a.processo_id = %(p)s
-               and st_numgeometries(a.pontos) > 1
-               and a.poligonos is null
-        ),
+    chaves_pontos: list[tuple[str, str]] = []
+    vertices: dict[int, list[tuple[str, str]]] = {}
+    por_coordenada: list[tuple[tuple[str, str], int | None]] = []
+    area_atual = 1
+    for c in coordenadas:
+        chave = (str(c["latitude"]).strip(), str(c["longitude"]).strip())
+        if c["tipo"] == "ponto":
+            chaves_pontos.append(chave)
+            por_coordenada.append((chave, c["area"]))
+        else:
+            area_atual = c["area"] or area_atual
+            vertices.setdefault(area_atual, []).append(chave)
+            por_coordenada.append((chave, area_atual))
+    ordem = chaves_pontos + [chave for lista in vertices.values() for chave in lista]
+    indice = {chave: i for i, chave in enumerate(dict.fromkeys(ordem), start=1)}
+    if len(indice) != n_pontos:
+        return None
+    pares = [(indice[chave], area) for chave, area in por_coordenada if area is not None]
+    if len({area for _, area in pares}) < 2:
+        return None
+    return pares
+
+
+# Divide os pontos, na ordem do texto, nos (n - 1) maiores saltos entre consecutivos.
+_GRUPOS_POR_SALTO = """
         pontos as (
             -- salto: distância até o ponto anterior, na ordem do texto
             select d.path[1] as ordem, d.geom,
@@ -376,7 +395,100 @@ def poligono_dos_pontos(
             select ordem, geom,
                    1 + sum(corta::int) over (order by ordem) as grupo
               from cortes
+        ),"""
+
+# Um grupo por área numerada no texto: (índice do ponto, área) vêm de ``ponto_por_area``.
+_GRUPOS_POR_AREA = """
+        grupos as (
+            select u.ordem, d.geom, u.grupo
+              from unnest(%(indices)s::int[], %(areas)s::int[]) with ordinality as u(indice, grupo, ordem)
+              join (select dd.path[1] as indice, dd.geom
+                      from base b cross join lateral st_dump(b.pontos) dd) d on d.indice = u.indice
+        ),"""
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=200)
+def poligono_dos_pontos(
+    processo_id: str,
+    datum_extracao: str = DATUM_PADRAO,
+    n_poligonos: int | None = None,
+) -> dict[str, Any] | None:
+    """Polígonos montados a partir dos pontos extraídos.
+
+    Só se aplica quando a extração tem mais de um ponto (``None`` caso contrário),
+    tenha ela polígono ou não. Os pontos são lidos já em ``datum_extracao``, os mesmos
+    do mapa.
+
+    Sem ``n_poligonos`` (montagem automática): se o auto não tem polígono e as
+    coordenadas do texto têm mais de uma ``area`` numerada, monta um polígono por área
+    (``por_area``); senão, um só.
+
+    Com ``n_poligonos`` (quem confere disse que o automático não está certo), a
+    sequência de pontos (na ordem do texto) é dividida nos ``n_poligonos - 1`` maiores
+    saltos entre pontos consecutivos: cada trecho vira um polígono.
+
+    Em cada grupo tenta, nesta ordem: a ordem do texto, a ordem angular em volta do
+    centro (desfaz a maioria dos contornos cruzados) e a envoltória convexa.
+
+    Devolve ``geom`` (MultiPolygon GeoJSON, ou ``None`` se nenhum deu para montar),
+    ``n_pontos``, ``n_distintos``, ``area_ha`` (soma), ``texto_indica_area``,
+    ``por_area`` e ``grupos``: uma linha por polígono (ou área), com ``grupo``,
+    ``n_distintos``, ``metodo``, ``area_ha`` e ``geom``.
+    """
+    if datum_extracao not in DATUNS_EXTRACAO:
+        raise KeyError(f"Datum não oferecido: {datum_extracao!r}")
+    if n_poligonos is not None and n_poligonos < 1:
+        raise ValueError(f"Número de polígonos inválido: {n_poligonos!r}")
+    params: dict[str, Any] = {
+        "p": processo_id, "srid": DATUNS[datum_extracao], "regex": REGEX_TEXTO_AREA, "n": n_poligonos or 1,
+    }
+    pares = None
+    if n_poligonos is None:
+        pares = _pontos_por_area(processo_id)
+        if pares:
+            params["indices"] = [i for i, _ in pares]
+            params["areas"] = [a for _, a in pares]
+    resultado = _montar_poligonos(params, _GRUPOS_POR_AREA) if pares else None
+    if resultado is not None and resultado["geom"] is not None:
+        return resultado | {"por_area": True}
+    # Sem áreas numeradas (ou nenhuma delas fecha polígono): divide pelos saltos.
+    resultado = _montar_poligonos(params, _GRUPOS_POR_SALTO)
+    return resultado | {"por_area": False} if resultado is not None else None
+
+
+def _pontos_por_area(processo_id: str) -> list[tuple[int, int]] | None:
+    """``ponto_por_area`` do auto do processo, se ele tem pontos e nenhum polígono."""
+    linhas = _consultar(
+        """
+        select c.tipo, c.area, c.latitude, c.longitude, st_numgeometries(a.pontos) as n_pontos
+          from auto_infracao.auto_infracao a
+          join auto_infracao.extracao x on x.id = a.extracao_id
+          join auto_infracao.coordenada_extraida c on c.auto_infracao_id = a.id
+         where x.processo_id = %(p)s
+           and st_numgeometries(a.pontos) > 1
+           and a.poligonos is null
+         order by c.id
+        """,
+        {"p": processo_id},
+    )
+    if not linhas:
+        return None
+    return ponto_por_area(linhas, linhas[0]["n_pontos"])
+
+
+def _montar_poligonos(params: dict[str, Any], sql_grupos: LiteralString) -> dict[str, Any] | None:
+    linhas = _consultar(
+        cast(LiteralString, f"""
+        with base as (
+            select st_transform(a.pontos, %(srid)s::int)                    as pontos,
+                   st_numgeometries(a.pontos)                               as n_pontos,
+                   coalesce(s.texto_auto_infracao ~* %(regex)s, false)      as texto_indica_area
+              from auto_infracao.vw_auto_infracao a
+              join silver.auto_infracao s on s.processo_id = a.processo_id
+             where a.processo_id = %(p)s
+               and st_numgeometries(a.pontos) > 1
         ),
+{sql_grupos}
         centros as (
             select g.*,
                    st_setsrid(st_makepoint(avg(st_x(geom)) over w, avg(st_y(geom)) over w), st_srid(geom)) as centro
@@ -431,8 +543,8 @@ def poligono_dos_pontos(
                b.texto_indica_area
           from base b, escolha x
          order by x.grupo
-        """,
-        {"p": processo_id, "srid": DATUNS[datum_extracao], "regex": REGEX_TEXTO_AREA, "n": n_poligonos},
+        """),
+        params,
     )
     if not linhas:
         return None
