@@ -10,7 +10,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 
-class ConexaoCerberus:
+class ConexaoCerberusPostgres:
     """Conexão com o banco CERBERUS, para uso com ``with``.
 
     A sessão é aberta como somente leitura: esta tela não grava nada.
@@ -23,7 +23,7 @@ class ConexaoCerberus:
         self.timeout = timeout
         self.conn: psycopg.Connection[Any] | None = None
 
-    def __enter__(self) -> "ConexaoCerberus":
+    def __enter__(self) -> "ConexaoCerberusPostgres":
         self.conn = psycopg.connect(
             host=os.environ.get("PG_HOST", "localhost"),
             port=os.environ.get("PG_PORT", "5432"),

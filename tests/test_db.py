@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock
 
-from auditoria_cerberus import conexao, db
+from auditoria_cerberus.infra import conexao, db
 
 
 def test_consultar_modulo_usa_a_classe(monkeypatch):

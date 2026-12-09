@@ -12,7 +12,7 @@ from typing import Any, LiteralString, cast
 import pandas as pd
 import streamlit as st
 
-from auditoria_cerberus.conexao import ConexaoCerberus
+from auditoria_cerberus.infra.conexao import ConexaoCerberusPostgres
 
 # Tabela de detalhes de cada tipo de auto (nomes fixos: nunca vêm do usuário).
 TABELA_POR_TIPO = {
@@ -51,7 +51,7 @@ DATUNS_CERBERUS = ("SIRGAS 2000", "SAD 69", "WGS 84", "Córrego Alegre")
 
 def _consultar(sql: LiteralString, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     # Uma conexão por consulta: o volume é baixo e os resultados ficam em cache.
-    with ConexaoCerberus() as banco:
+    with ConexaoCerberusPostgres() as banco:
         return banco.consultar(sql, params)
 
 
@@ -221,7 +221,7 @@ def dados_extraidos(processo_id: str) -> dict[str, Any]:
                v.dt_constatacao, v.hr_constatacao, v.gravidade, v.conduta, v.autuado_nome,
                v.endereco_autuado, v.local_infracao, v.municipio_infracao, v.area_hectare,
                v.nro_lacre, v.especie_citada, v.sistema_referencia_espacial,
-               v.modelo, v.erro_llm, v.alertas, v.extraido_em,
+               x.modelo, x.erro_llm, x.alertas, x.extraido_em,
                x.campos_regex, x.campos_llm, x.resposta
           from auto_infracao.vw_auto_infracao v
           join auto_infracao.extracao x on x.processo_id = v.processo_id

@@ -8,8 +8,9 @@ Ela só lê o banco: nada é gravado.
 ```text
 src/auditoria_cerberus/
 ├── app.py        # tela Streamlit: filtros, lista de processos e detalhes do auto
-├── conexao.py    # ConexaoCerberus: conexão com o Postgres, somente leitura
-├── db.py         # consultas ao banco (silver.* e auto_infracao.*), com cache
+├── infra/        # acesso ao banco
+│   ├── conexao.py  # ConexaoCerberus: conexão com o Postgres, somente leitura
+│   └── db.py       # consultas ao banco (silver.* e auto_infracao.*), com cache
 ├── destaque.py   # destaca no texto do auto os trechos que foram extraídos
 └── mapa.py       # mapa Leaflet (folium) com os pontos e polígonos do auto
 tests/
@@ -38,10 +39,10 @@ O app usa o Postgres/PostGIS `cerberus` do container `postgres`, na rede Docker 
 Copie `.env.example` para `.env` e preencha as credenciais `PG_*`. No compose, `PG_HOST` vira `postgres`;
 fora do Docker, use `localhost`.
 
-A conexão fica em `conexao.py`. Para fazer uma consulta fora das funções de `db.py`, use a classe com `with`:
+A conexão fica em `infra/conexao.py`. Para fazer uma consulta fora das funções de `infra/db.py`, use a classe com `with`:
 
 ```python
-from auditoria_cerberus.conexao import ConexaoCerberus
+from auditoria_cerberus.infra.conexao import ConexaoCerberus
 
 with ConexaoCerberus() as banco:
     linhas = banco.consultar("select sigla, nome from dominio.tipo_ato where sigla = %(s)s", {"s": "AIMU"})

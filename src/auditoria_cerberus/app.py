@@ -9,7 +9,7 @@ import pandas as pd
 import psycopg
 import streamlit as st
 
-from auditoria_cerberus import db
+from auditoria_cerberus.infra import db
 from auditoria_cerberus.destaque import Resultado, destacar, situacao
 from auditoria_cerberus.mapa import montar_mapa
 ALTURA_PAINEL = 820
