@@ -70,8 +70,20 @@ def test_mapa_converte_geojson_para_lat_lon():
         "poligonos_extraidos": 1,
         "pontos_cerberus": 0,
         "poligonos_montados": 0,
+        "pontos_rascunho": 0,
         "maior_distancia_m": None,
     }
+
+
+def test_mapa_rascunho_de_pontos():
+    dados, contagem = dados_mapa(
+        None, None, None, altura=300, rascunho_pontos=[(-12.0, -38.0), (-12.3, -37.8)]
+    )
+
+    assert dados["rascunho"]["pontos"] == [[-12.0, -38.0], [-12.3, -37.8]]
+    assert dados["rascunho"]["poligonos"] == []
+    assert contagem["pontos_rascunho"] == 2
+    assert dados["limites"] == [[-12.3, -38.0], [-12.0, -37.8]]
 
 
 def test_mapa_vazio_nao_tem_limites():

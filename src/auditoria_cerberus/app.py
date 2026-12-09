@@ -13,6 +13,8 @@ from auditoria_cerberus.infra import db
 from auditoria_cerberus.destaque import Resultado, destacar, situacao
 from auditoria_cerberus import montagem as montagem_mod
 from auditoria_cerberus.mapa import dados_mapa, exibir_mapa
+from auditoria_cerberus.ficha_acoes import ficha_com_acoes
+from auditoria_cerberus.selecao_texto import selecionar_trecho, trecho_selecionado
 
 ALTURA_PAINEL = 820
 
@@ -95,7 +97,8 @@ PREFIXO_TABELA = {
 }
 
 
-def formatar(valor: Any) -> str:
+def formatar(valor: Any, *, markdown: bool = True) -> str:
+    """Valor para exibição; com ``markdown``, escapado para ser mostrado literalmente."""
     if valor is None or valor == "" or valor == []:
         return "—"
     if isinstance(valor, bool):
@@ -109,9 +112,14 @@ def formatar(valor: Any) -> str:
     if isinstance(valor, Decimal):
         return f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     if isinstance(valor, (list, tuple)):
-        return "; ".join(formatar(v) for v in valor)
+        return "; ".join(formatar(v, markdown=markdown) for v in valor)
+    texto = str(valor).replace("\n", " ")
     # st.table interpreta Markdown: escapa o texto para mostrar o valor literal.
-    return str(valor).translate(_MARKDOWN_ESPECIAIS).replace("\n", " ")
+    return texto.translate(_MARKDOWN_ESPECIAIS) if markdown else texto
+
+
+def rotulo(campo: str) -> str:
+    return ROTULOS.get(campo, campo.replace("_", " ").capitalize())
 
 
 def numero_br(valor: float | Decimal, casas: int) -> str:
@@ -133,7 +141,7 @@ def ficha(
     """
     linhas, cores = [], []
     for campo, valor in campos.items():
-        linha = {"Campo": ROTULOS.get(campo, campo.replace("_", " ").capitalize()), "Valor": formatar(valor)}
+        linha = {"Campo": rotulo(campo), "Valor": formatar(valor)}
         if origem is not None:
             linha["Origem"] = origem.get(CHAVE_NA_RESPOSTA.get(campo, campo), "")
         cor = None
@@ -151,6 +159,111 @@ def ficha(
         columns=df.columns,
     )
     st.table(df.style.apply(lambda _: fundo, axis=None), border="horizontal", alt=alt)
+
+
+def correcoes_do_processo(processo_id: str) -> dict[str, dict[str, Any]]:
+    """Correções feitas na tela, por campo: ``valor`` (``None`` = apagado), ``inicio`` e ``fim``.
+
+    Ficam só na sessão, como o rascunho dos polígonos: ainda não são gravadas no banco.
+    """
+    return st.session_state.setdefault("correcoes", {}).setdefault(processo_id, {})
+
+
+def ficha_extraida(
+    campos: dict[str, Any],
+    *,
+    alt: str,
+    origem: dict[str, str],
+    destaque: Resultado | None,
+    correcoes: dict[str, dict[str, Any]],
+    chave: str,
+) -> None:
+    """Campos extraídos com as ações de cada linha: corrigir (coletar do texto) e apagar.
+
+    O valor mostrado já tem as ``correcoes``; a linha corrigida ou apagada perde a
+    cor do destaque, que é do valor extraído.
+    """
+    linhas = []
+    for campo, valor in campos.items():
+        cor = None
+        if campo in correcoes:
+            valor = correcoes[campo]["valor"]
+            fonte = "corrigido" if valor is not None else "apagado"
+        else:
+            fonte = origem.get(CHAVE_NA_RESPOSTA.get(campo, campo), "")
+            if destaque is not None:
+                cor, _ = situacao(destaque, CAMINHO_NO_TEXTO.get(campo, campo))
+        linhas.append({
+            "campo": campo,
+            "rotulo": rotulo(campo),
+            "valor": formatar(valor, markdown=False),
+            "origem": fonte,
+            "cor": cor,
+            "apagavel": not (valor is None or valor == "" or valor == []),  # nada a apagar: sem botão
+        })
+    chave_clique = f"acoes_{chave}"
+    ficha_com_acoes(
+        linhas, alt=alt, key=chave_clique, on_acao=lambda: acao_no_campo(chave_clique, correcoes)
+    )
+
+
+def acao_no_campo(chave_clique: str, correcoes: dict[str, dict[str, Any]]) -> None:
+    """Corrigir guarda o campo clicado (o diálogo abre no corpo do script); apagar já apaga."""
+    clique = st.session_state[chave_clique].acao or {}
+    campo = clique.get("campo")
+    if not campo:
+        return
+    if clique.get("acao") == "apagar":
+        correcoes[campo] = {"valor": None, "inicio": None, "fim": None}
+        st.toast(f"{rotulo(campo)} apagado.", icon=":material/delete:")
+    else:
+        st.session_state["campo_a_corrigir"] = campo
+
+
+@st.dialog("Corrigir campo", width="large", icon=":material/edit:")
+def corrigir_campo(
+    processo_id: str, campo: str, valor_atual: Any, texto: str, correcoes: dict[str, dict[str, Any]]
+) -> None:
+    """Coleta o valor do campo do texto do auto: selecione o trecho com o mouse."""
+    st.markdown(f"**{rotulo(campo)}** · valor atual: {formatar(valor_atual)}")
+    if not texto:
+        st.warning("O auto não tem texto para coletar o valor.")
+        return
+    chave_selecao = f"selecao_{processo_id}_{campo}"
+    chave_valor = f"valor_corrigido_{processo_id}_{campo}"
+    chave_trecho = f"trecho_corrigido_{processo_id}_{campo}"
+
+    def ao_selecionar() -> None:
+        trecho = trecho_selecionado(texto, st.session_state[chave_selecao].selecao)
+        if trecho:
+            st.session_state[chave_trecho] = trecho
+            st.session_state[chave_valor] = trecho["valor"]
+
+    st.caption("Selecione com o mouse, no texto do auto, o trecho com o valor correto.")
+    selecionar_trecho(texto, key=chave_selecao, altura=380, on_selecao=ao_selecionar)
+    valor = st.text_area(
+        "Valor corrigido",
+        key=chave_valor,
+        placeholder="Selecione um trecho no texto acima",
+        help="Vem do trecho selecionado no texto; ajuste se precisar (pontuação nas pontas, por exemplo).",
+        height=90,
+    )
+    with st.container(horizontal=True):
+        if st.button("Salvar correção", type="primary", icon=":material/check:", disabled=not valor.strip()):
+            trecho = st.session_state.get(chave_trecho) or {}
+            # Valor ajustado à mão já não é o trecho selecionado: guarda o trecho só se bater.
+            no_texto = trecho.get("valor") == valor.strip()
+            correcoes[campo] = {
+                "valor": valor.strip(),
+                "inicio": trecho.get("inicio") if no_texto else None,
+                "fim": trecho.get("fim") if no_texto else None,
+            }
+            for chave in (chave_valor, chave_trecho):
+                st.session_state.pop(chave, None)
+            st.rerun()
+        if campo in correcoes and st.button("Voltar ao extraído", icon=":material/undo:"):
+            del correcoes[campo]
+            st.rerun()
 
 
 def tabela(
@@ -284,6 +397,7 @@ with col_processo, st.container(horizontal=True, vertical_alignment="bottom"):
 
 cerberus = do_banco(db.dados_cerberus, processo_id)
 extraido = do_banco(db.dados_extraidos, processo_id)
+correcoes = correcoes_do_processo(processo_id)
 destaque: Resultado | None = None  # preenchido na coluna do Cerberus, usado na da extração
 
 col_cerberus, col_extraido, col_mapa = st.columns([1, 1, 1.15], gap="medium")
@@ -355,28 +469,45 @@ with col_extraido:
                 primeira_linha = ext["erro_llm"].partition("\n")[0]
                 st.error(primeira_linha, title="Erro do LLM", icon=":material/error:")
 
-            ficha(
-                {
-                    k: ext.get(k)
-                    for k in (
-                        "tipo_auto", "orgao_autuante", "dt_lavratura", "dt_constatacao",
-                        "hr_constatacao", "gravidade", "conduta", "autuado_nome", "endereco_autuado",
-                        "local_infracao", "municipio_infracao", "area_hectare", "nro_lacre",
-                        "especie_citada", "sistema_referencia_espacial",
-                    )
-                },
-                alt="Campos extraídos do texto do auto, com a origem de cada um",
+            campos_auto = {
+                k: ext.get(k)
+                for k in (
+                    "tipo_auto", "orgao_autuante", "dt_lavratura", "dt_constatacao",
+                    "hr_constatacao", "gravidade", "conduta", "autuado_nome", "endereco_autuado",
+                    "local_infracao", "municipio_infracao", "area_hectare", "nro_lacre",
+                    "especie_citada", "sistema_referencia_espacial",
+                )
+            }
+            ficha_extraida(
+                campos_auto,
+                alt="Campos extraídos do texto do auto, com a origem de cada um e as ações corrigir e apagar",
                 origem=origem,
                 destaque=destaque,
+                correcoes=correcoes,
+                chave="campos",
             )
             if extraido["detalhes"]:
                 st.markdown(f"**Detalhes de {(ext['tipo_auto'] or ext['sigla_tipo'] or 'auto').lower()}**")
-                ficha(
+                ficha_extraida(
                     extraido["detalhes"],
-                    alt="Campos específicos do tipo de auto extraídos do texto",
+                    alt="Campos específicos do tipo de auto extraídos do texto, com as ações corrigir e apagar",
                     origem=origem,
                     destaque=destaque,
+                    correcoes=correcoes,
+                    chave="detalhes",
                 )
+            if correcoes:
+                st.button(
+                    f"Desfazer correções dos campos ({len(correcoes)})",
+                    icon=":material/undo:",
+                    on_click=correcoes.clear,
+                    help="Volta todos os campos corrigidos ou apagados ao que veio da extração. "
+                    "As correções ainda não são gravadas no banco.",
+                )
+            if campo := st.session_state.pop("campo_a_corrigir", None):
+                valores = campos_auto | extraido["detalhes"]
+                atual = correcoes[campo]["valor"] if campo in correcoes else valores.get(campo)
+                corrigir_campo(processo_id, campo, atual, (auto or {}).get("texto_auto_infracao") or "", correcoes)
 
             st.markdown("**Autuados**")
             tabela(
@@ -465,10 +596,10 @@ with col_mapa:
         ),
     }
     with st.container(horizontal=True):
-        for camada, (rotulo, descricao, opcoes_datum, tem_geometria) in seletores.items():
+        for camada, (rotulo_datum, descricao, opcoes_datum, tem_geometria) in seletores.items():
             if tem_geometria:
                 st.segmented_control(
-                    rotulo,
+                    rotulo_datum,
                     options=list(opcoes_datum),
                     default=datuns[camada],
                     required=True,
@@ -487,6 +618,7 @@ with col_mapa:
     n_pontos = len((geoms["pontos"] or {}).get("coordinates") or [])
     tem_poligono = bool(geoms["poligonos"])
     montagem: dict[str, Any] | None = None  # polígonos montados dos pontos, se for o caso
+    rascunho_pontos: list[tuple[float, float]] | None = None  # vértices que ficam como pontos
 
     def pergunta(rotulo: str, opcoes: list[str], chave: str, ajuda: str | None = None) -> str | None:
         # Resposta guardada por processo: voltar a um processo mostra o que já foi respondido.
@@ -707,7 +839,19 @@ with col_mapa:
                 "Veja na imagem de satélite se o contorno acompanha o que aparece no terreno.",
             )
             if correto == "Não":
-                montagem = corrigir_poligono_extraido()
+                problema = pergunta(
+                    "Os vértices do polígono são pontos?",
+                    ["Sim", "Não, corrigir o polígono"], "geom_poligono_sao_pontos",
+                    "Às vezes o texto lista pontos soltos (locais de infração, coletas…) e a extração "
+                    "os liga num polígono. Se for o caso, indique que todos os vértices são pontos; "
+                    "senão, corrija o polígono no rascunho.",
+                )
+                if problema == "Sim":
+                    vertices = montagem_mod.tabela_do_poligono(geoms["poligonos"])
+                    rascunho_pontos = list(zip(vertices["latitude"], vertices["longitude"]))
+                    st.caption(f"Os {len(vertices)} vértices do polígono extraído ficarão como tipo ponto.")
+                elif problema == "Não, corrigir o polígono":
+                    montagem = corrigir_poligono_extraido()
     elif n_pontos > 1:
         with st.container(border=True):
             st.markdown("**:material/rule: Validação das geometrias · pontos**")
@@ -731,6 +875,7 @@ with col_mapa:
         datum_cerberus=datuns["cerberus"],
         rascunho=montagem_mod.vertices_do_rascunho(montagem["vertices"]) if montagem else None,
         rascunho_editavel=montagem is not None,
+        rascunho_pontos=rascunho_pontos,
         vista=f"{processo_id}|{datuns['extracao']}|{datuns['cerberus']}",
     )
     legenda = [
@@ -740,6 +885,8 @@ with col_mapa:
     ]
     if contagem["poligonos_montados"]:
         legenda.append(f":violet[▭ Rascunho dos polígonos: {contagem['poligonos_montados']}]")
+    if contagem["pontos_rascunho"]:
+        legenda.append(f":violet[○ Rascunho dos pontos: {contagem['pontos_rascunho']}]")
     if contagem["maior_distancia_m"] is not None:
         legenda.append(f":red[┈ Maior distância: {numero_br(contagem['maior_distancia_m'], 0)} m]")
 

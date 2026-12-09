@@ -78,9 +78,24 @@ function criar(L, alvo) {
 
 const arredondar = (latlng) => ({ lat: Number(latlng.lat.toFixed(7)), lon: Number(latlng.lng.toFixed(7)) });
 
-function desenharRascunho(L, inst, rascunho) {
+function desenharRascunho(L, inst, rascunho, datum) {
   const grupo = inst.grupos.rascunho;
   const editar = (edicao) => inst.setTriggerValue("edicao", edicao);
+
+  // Coordenadas que no rascunho ficam como pontos (vértices que eram pontos).
+  rascunho.pontos.forEach(([lat, lon], i) =>
+    L.circleMarker([lat, lon], {
+      pane: "rascunho",
+      radius: 7,
+      color: COR.rascunho,
+      weight: 2,
+      dashArray: "3 2",
+      fillColor: "#ffffff",
+      fillOpacity: 0.9,
+    })
+      .bindTooltip(`Rascunho: ponto ${i + 1}: ${coord(lat, lon)} (${datum})`)
+      .addTo(grupo),
+  );
 
   for (const poligono of rascunho.poligonos) {
     const vertices = poligono.vertices;
@@ -167,7 +182,7 @@ function desenhar(L, inst, data) {
       .addTo(grupos.poligonos),
   );
 
-  desenharRascunho(L, inst, data.rascunho);
+  desenharRascunho(L, inst, data.rascunho, data.datum_extracao);
 
   if (data.distancia) {
     L.polyline([data.distancia.a, data.distancia.b], {
@@ -216,7 +231,7 @@ function desenhar(L, inst, data) {
       mapa.setView(CENTRO_BAHIA, 6);
     }
   }
-  const temRascunho = data.rascunho.poligonos.length > 0;
+  const temRascunho = data.rascunho.poligonos.length > 0 || data.rascunho.pontos.length > 0;
   if (temRascunho && !inst.rascunhoNaVista) {
     inst.rascunhoNaVista = true;
     if (data.rascunho.mostrar) grupos.rascunho.addTo(mapa);
@@ -224,7 +239,11 @@ function desenhar(L, inst, data) {
   }
 
   const camadas = { [`Polígonos extraídos (${data.poligonos.length})`]: grupos.poligonos };
-  if (temRascunho) camadas[`Rascunho dos polígonos (${data.rascunho.poligonos.length})`] = grupos.rascunho;
+  if (data.rascunho.poligonos.length) {
+    camadas[`Rascunho dos polígonos (${data.rascunho.poligonos.length})`] = grupos.rascunho;
+  } else if (data.rascunho.pontos.length) {
+    camadas[`Rascunho dos pontos (${data.rascunho.pontos.length})`] = grupos.rascunho;
+  }
   if (data.distancia) camadas["Maior distância entre os pontos"] = grupos.distancia;
   camadas[`Coordenadas do Cerberus (${data.cerberus.length})`] = grupos.cerberus;
   camadas[`Pontos extraídos (${data.pontos.length})`] = grupos.pontos;

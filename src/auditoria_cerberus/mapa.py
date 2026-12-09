@@ -90,6 +90,7 @@ def dados_mapa(
     datum_cerberus: str = "SIRGAS 2000",
     rascunho: list[dict[str, Any]] | None = None,
     rascunho_editavel: bool = False,
+    rascunho_pontos: list[tuple[float, float]] | None = None,
     mostrar_rascunho: bool = True,
     vista: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -103,7 +104,9 @@ def dados_mapa(
     ``datum_extracao``), como ``montagem.vertices_do_rascunho`` os devolve: ``grupo``
     e ``vertices`` ({ponto, lat, lon, adicionado}) na ordem do contorno. Com
     ``rascunho_editavel`` os vértices podem ser movidos, inseridos e removidos; com
-    ``mostrar_rascunho=False`` a camada começa desligada.
+    ``mostrar_rascunho=False`` a camada começa desligada. ``rascunho_pontos`` são
+    coordenadas (lat, lon) que, no rascunho, ficam como pontos (os vértices de um
+    polígono extraído que na verdade são pontos), em ``datum_extracao``.
     ``vista`` identifica o enquadramento: quando muda, o mapa volta a enquadrar as
     feições; enquanto é o mesmo, zoom e posição ficam onde quem confere deixou.
     O mapa base é só a imagem de satélite da Esri, e o botão direito do mouse copia
@@ -130,7 +133,8 @@ def dados_mapa(
         for g in rascunho or []
         if g["vertices"]
     ]
-    vertices = [(v["lat"], v["lon"]) for g in poligonos_rascunho for v in g["vertices"]]
+    pontos_rascunho = [(float(lat), float(lon)) for lat, lon in rascunho_pontos or []]
+    vertices = [(v["lat"], v["lon"]) for g in poligonos_rascunho for v in g["vertices"]] + pontos_rascunho
     distancia = maior_distancia(pts + pts_cerberus)
 
     todos = pts + pts_cerberus + [p for anel in aneis for p in anel] + vertices
@@ -149,7 +153,12 @@ def dados_mapa(
         "pontos": [list(p) for p in pts],
         "poligonos": [[list(p) for p in anel] for anel in aneis],
         "cerberus": [list(p) for p in pts_cerberus],
-        "rascunho": {"poligonos": poligonos_rascunho, "editavel": rascunho_editavel, "mostrar": mostrar_rascunho},
+        "rascunho": {
+            "poligonos": poligonos_rascunho,
+            "pontos": [list(p) for p in pontos_rascunho],
+            "editavel": rascunho_editavel,
+            "mostrar": mostrar_rascunho,
+        },
         "distancia": (
             {"a": list(distancia[1]), "b": list(distancia[2]), "texto": f"{distancia[0]:,.0f}".replace(",", ".")}
             if distancia
@@ -161,6 +170,7 @@ def dados_mapa(
         "poligonos_extraidos": len(aneis),
         "pontos_cerberus": len(pts_cerberus),
         "poligonos_montados": sum(len({(v["lat"], v["lon"]) for v in g["vertices"]}) >= 3 for g in poligonos_rascunho),
+        "pontos_rascunho": len(pontos_rascunho),
         "maior_distancia_m": distancia[0] if distancia else None,
     }
     return dados, contagem

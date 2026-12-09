@@ -12,6 +12,8 @@ src/auditoria_cerberus/
 │   ├── conexao.py  # ConexaoCerberus: conexão com o Postgres, somente leitura
 │   └── db.py       # consultas ao banco (silver.* e auto_infracao.*), com cache
 ├── destaque.py   # destaca no texto do auto os trechos que foram extraídos
+├── selecao_texto.py # texto do auto em que se seleciona o trecho que corrige um campo
+├── ficha_acoes.py  # ficha dos campos extraídos com corrigir e apagar na célula
 ├── montagem.py   # rascunho editável dos polígonos montados com os pontos
 ├── mapa.py       # mapa Leaflet (componente Streamlit v2) com os pontos e polígonos do auto
 ├── mapa.js       # frontend do mapa: Leaflet, vértices do rascunho arrastáveis
@@ -20,6 +22,7 @@ tests/
 ├── test_conexao.py   # ConexaoCerberus, sem banco (psycopg.connect simulado)
 ├── test_db.py        # db usa a ConexaoCerberus, sem banco
 ├── test_destaque.py  # destaque do texto
+├── test_selecao_texto.py  # trecho selecionado no texto do auto
 └── test_smoke.py     # o app abre sem erro
 ```
 
