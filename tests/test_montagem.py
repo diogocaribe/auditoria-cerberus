@@ -1,7 +1,14 @@
 import pandas as pd
 import pytest
 
-from auditoria_cerberus.montagem import area_ha, contorno_simples, montar, tabela_vertices
+from auditoria_cerberus.montagem import (
+    area_ha,
+    contorno_simples,
+    montar,
+    mover_vertice,
+    tabela_vertices,
+    vertices_do_rascunho,
+)
 
 # Quadrado de ~111 m de lado perto do equador, mais um ponto no meio.
 QUADRADO = [(0.0, 0.0), (0.001, 0.0), (0.001, 0.001), (0.0, 0.001)]
@@ -77,3 +84,26 @@ def test_montar_coordenada_corrigida_muda_a_area():
 
 def test_montar_sem_vertices():
     assert montar(_vertices([]))["geom"] is None
+
+
+def test_vertices_do_rascunho_na_ordem_do_contorno():
+    linhas = [(i, 1, o, lat, lon) for i, (o, (lon, lat)) in enumerate(zip([2, 1, 3, 4], QUADRADO), 1)]
+    linhas += [(5, 2, 1, 1.0, 1.0), (6, None, None, 5.0, 5.0)]
+
+    rascunho = vertices_do_rascunho(_vertices(linhas))
+
+    assert [g["grupo"] for g in rascunho] == [1, 2]  # o 2 não fecha, mas vai para o mapa
+    assert [v["ponto"] for v in rascunho[0]["vertices"]] == [2, 1, 3, 4]
+    assert rascunho[0]["vertices"][0] == {"ponto": 2, "lat": 0.0, "lon": 0.001}
+
+
+def test_mover_vertice_troca_so_a_coordenada_do_ponto():
+    df = _vertices([(i, 1, i, lat, lon) for i, (lon, lat) in enumerate(QUADRADO, 1)])
+
+    movida = mover_vertice(df, 3, 0.002, 0.003)
+
+    assert movida.loc[2, ["latitude", "longitude"]].tolist() == [0.002, 0.003]
+    assert df.loc[2, ["latitude", "longitude"]].tolist() == [0.001, 0.001]  # original intacta
+    assert movida.drop(index=2).equals(df.drop(index=2))
+    with pytest.raises(KeyError):
+        mover_vertice(df, 99, 0.0, 0.0)

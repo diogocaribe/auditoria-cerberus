@@ -1,66 +1,38 @@
-"""Mapa Leaflet (via folium) com as geometrias de um auto de infração.
+"""Mapa Leaflet com as geometrias de um auto de infração, editável no rascunho.
 
-O HTML gerado é embutido com ``st.iframe``. Por isso nenhum texto vindo do
-banco ou do LLM entra no mapa: rótulos e tooltips são montados aqui apenas com
-números (índices e coordenadas).
+O mapa é um componente Streamlit v2 (``mapa.js``/``mapa.css``): o Python manda as
+camadas como dados e o navegador desenha com Leaflet. Os vértices do rascunho dos
+polígonos podem ser arrastados; cada arraste volta ao Python como o gatilho
+``vertice_movido`` ({ponto, lat, lon}).
+
+Nenhum texto vindo do banco ou do LLM entra no mapa: rótulos e tooltips são
+montados apenas com números (índices e coordenadas) e com o nome do datum.
 """
 
 import math
+from collections.abc import Callable
 from itertools import combinations
+from pathlib import Path
 from typing import Any
 
-import folium
-from branca.element import MacroElement, Template
-
-COR_PONTO_EXTRAIDO = "#1d4ed8"  # azul
-COR_POLIGONO_EXTRAIDO = "#ea580c"  # laranja
-COR_PONTO_CERBERUS = "#111827"  # quase preto
-COR_POLIGONO_MONTADO = "#7c3aed"  # roxo
-COR_MAIOR_DISTANCIA = "#dc2626"  # vermelho
+import streamlit as st
 
 RAIO_TERRA_M = 6_371_008.8  # raio médio (IUGG)
 
-_ESRI_IMAGERY = (
-    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+_PASTA = Path(__file__).parent
+_LEAFLET_CSS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+
+_COMPONENTE = st.components.v2.component(
+    "mapa_auditoria_cerberus",
+    html=f'''
+<link rel="stylesheet" href="{_LEAFLET_CSS}" />
+<div class="mapa-leaflet" role="application" aria-label="Mapa do auto de infração"></div>
+''',
+    css=(_PASTA / "mapa.css").read_text(encoding="utf-8"),
+    js=(_PASTA / "mapa.js").read_text(encoding="utf-8"),
+    # Sem shadow DOM: o CSS do Leaflet precisa alcançar o mapa e os painéis dele.
+    isolate_styles=False,
 )
-
-
-class CopiarCoordenada(MacroElement):
-    """Botão direito no mapa copia "lat, lon" (6 casas) e mostra um aviso no ponto clicado."""
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-        {{ this._parent.get_name() }}.on("contextmenu", function (e) {
-            var texto = e.latlng.lat.toFixed(6) + ", " + e.latlng.lng.toFixed(6);
-            var avisar = function (ok) {
-                L.popup({closeButton: false, autoClose: true})
-                    .setLatLng(e.latlng)
-                    .setContent((ok ? "Copiado: " : "Copie: ") + texto + " ({{ this.datum }})")
-                    .openOn({{ this._parent.get_name() }});
-            };
-            var reserva = function () {
-                var campo = document.createElement("textarea");
-                campo.value = texto;
-                document.body.appendChild(campo);
-                campo.select();
-                var ok = false;
-                try { ok = document.execCommand("copy"); } catch (err) {}
-                document.body.removeChild(campo);
-                avisar(ok);
-            };
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(texto).then(function () { avisar(true); }, reserva);
-            } else {
-                reserva();
-            }
-        });
-        {% endmacro %}
-    """)
-
-    def __init__(self, datum: str):
-        super().__init__()
-        self._name = "CopiarCoordenada"
-        self.datum = datum
 
 
 def _pontos(geojson: dict[str, Any] | None) -> list[tuple[float, float]]:
@@ -108,7 +80,7 @@ def maior_distancia(
     return distancia_m(a, b), a, b
 
 
-def montar_mapa(
+def dados_mapa(
     pontos_extraidos: dict[str, Any] | None,
     poligonos_extraidos: dict[str, Any] | None,
     pontos_cerberus: dict[str, Any] | None,
@@ -116,119 +88,93 @@ def montar_mapa(
     altura: int,
     datum_extracao: str = "SIRGAS 2000",
     datum_cerberus: str = "SIRGAS 2000",
-    poligono_montado: dict[str, Any] | None = None,
-    mostrar_poligono_montado: bool = True,
-) -> tuple[str, dict[str, Any]]:
-    """Devolve o HTML do mapa e um resumo das feições desenhadas.
+    rascunho: list[dict[str, Any]] | None = None,
+    rascunho_editavel: bool = False,
+    mostrar_rascunho: bool = True,
+    vista: str = "",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Dados do mapa (para ``exibir_mapa``) e um resumo das feições desenhadas.
 
     As geometrias extraídas devem chegar em ``datum_extracao`` e as do Cerberus em
     ``datum_cerberus``; os datuns só aparecem nos tooltips.
     O mapa não reprojeta nada: coordenadas são desenhadas como vêm.
 
-    ``poligono_montado`` são os polígonos montados a partir dos pontos extraídos (em
-    ``datum_extracao``); com ``mostrar_poligono_montado=False`` a camada vem desligada.
-    O mapa base é só a imagem de satélite da Esri.
-    O botão direito do mouse copia a coordenada clicada ("lat, lon") para a área de
-    transferência.
+    ``rascunho`` são os polígonos montados a partir dos pontos extraídos (em
+    ``datum_extracao``), como ``montagem.vertices_do_rascunho`` os devolve: ``grupo``
+    e ``vertices`` ({ponto, lat, lon}) na ordem do contorno. Com
+    ``rascunho_editavel`` os vértices podem ser arrastados; com
+    ``mostrar_rascunho=False`` a camada começa desligada.
+    ``vista`` identifica o enquadramento: quando muda, o mapa volta a enquadrar as
+    feições; enquanto é o mesmo, zoom e posição ficam onde quem confere deixou.
+    O mapa base é só a imagem de satélite da Esri, e o botão direito do mouse copia
+    a coordenada clicada ("lat, lon") para a área de transferência.
     A maior distância é medida entre todos os pontos desenhados (extraídos e do
     Cerberus), já nos datuns exibidos.
     """
     pts = _pontos(pontos_extraidos)
     aneis = _aneis(poligonos_extraidos)
     pts_cerberus = _pontos(pontos_cerberus)
-    aneis_montados = _aneis(poligono_montado)
+    poligonos_rascunho = [
+        {
+            "grupo": int(g["grupo"]),
+            "vertices": [
+                {"ponto": int(v["ponto"]), "lat": float(v["lat"]), "lon": float(v["lon"])} for v in g["vertices"]
+            ],
+        }
+        for g in rascunho or []
+        if g["vertices"]
+    ]
+    vertices = [(v["lat"], v["lon"]) for g in poligonos_rascunho for v in g["vertices"]]
     distancia = maior_distancia(pts + pts_cerberus)
 
-    mapa = folium.Map(
-        location=[-12.5, -41.7],  # centro aproximado da Bahia
-        zoom_start=6,
-        tiles=None,
-        control_scale=True,
-        height=altura,
-    )
-    folium.TileLayer(_ESRI_IMAGERY, name="Imagem de satélite (Esri)", attr="Tiles © Esri", max_zoom=19).add_to(mapa)
-
-    camada_poligonos = folium.FeatureGroup(name=f"Polígonos extraídos ({len(aneis)})")
-    for i, anel in enumerate(aneis, start=1):
-        folium.Polygon(
-            anel,
-            color=COR_POLIGONO_EXTRAIDO,
-            weight=2,
-            fill=True,
-            fill_opacity=0.25,
-            tooltip=f"Polígono extraído {i} ({len(anel) - 1} vértices)",
-        ).add_to(camada_poligonos)
-    camada_poligonos.add_to(mapa)
-
-    if aneis_montados:
-        camada_montado = folium.FeatureGroup(
-            name=f"Rascunho dos polígonos ({len(aneis_montados)})", show=mostrar_poligono_montado
-        )
-        for i, anel in enumerate(aneis_montados, start=1):
-            folium.Polygon(
-                anel,
-                color=COR_POLIGONO_MONTADO,
-                weight=2,
-                dash_array="6 4",
-                fill=True,
-                fill_opacity=0.15,
-                tooltip=f"Rascunho: polígono {i} ({len(anel) - 1} vértices)",
-            ).add_to(camada_montado)
-        camada_montado.add_to(mapa)
-
-    if distancia:
-        metros, a, b = distancia
-        camada_distancia = folium.FeatureGroup(name="Maior distância entre os pontos")
-        folium.PolyLine(
-            [a, b],
-            color=COR_MAIOR_DISTANCIA,
-            weight=2,
-            dash_array="2 6",
-            tooltip=f"Maior distância entre os pontos exibidos: {metros:,.0f} m".replace(",", "."),
-        ).add_to(camada_distancia)
-        camada_distancia.add_to(mapa)
-
-    camada_cerberus = folium.FeatureGroup(name=f"Coordenadas do Cerberus ({len(pts_cerberus)})")
-    for i, (lat, lon) in enumerate(pts_cerberus, start=1):
-        folium.CircleMarker(
-            (lat, lon),
-            radius=9,
-            color=COR_PONTO_CERBERUS,
-            weight=2,
-            fill=False,
-            dash_array="4 3",
-            tooltip=f"Cerberus {i}: {lat:.6f}, {lon:.6f} ({datum_cerberus})",
-        ).add_to(camada_cerberus)
-    camada_cerberus.add_to(mapa)
-
-    camada_pontos = folium.FeatureGroup(name=f"Pontos extraídos ({len(pts)})")
-    for i, (lat, lon) in enumerate(pts, start=1):
-        folium.CircleMarker(
-            (lat, lon),
-            radius=6,
-            color="#ffffff",
-            weight=2,
-            fill=True,
-            fill_color=COR_PONTO_EXTRAIDO,
-            fill_opacity=1,
-            tooltip=f"Ponto extraído {i}: {lat:.6f}, {lon:.6f} ({datum_extracao})",
-        ).add_to(camada_pontos)
-    camada_pontos.add_to(mapa)
-
-    folium.LayerControl(collapsed=True).add_to(mapa)
-    CopiarCoordenada(datum_extracao).add_to(mapa)
-
-    todos = pts + pts_cerberus + [p for anel in aneis + aneis_montados for p in anel]
+    todos = pts + pts_cerberus + [p for anel in aneis for p in anel] + vertices
+    limites = None
     if todos:
         lats = [p[0] for p in todos]
         lons = [p[1] for p in todos]
-        mapa.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]], padding=(30, 30), max_zoom=16)
+        limites = [[min(lats), min(lons)], [max(lats), max(lons)]]
 
+    dados = {
+        "altura": altura,
+        "vista": vista,
+        "limites": limites,
+        "datum_extracao": datum_extracao,
+        "datum_cerberus": datum_cerberus,
+        "pontos": [list(p) for p in pts],
+        "poligonos": [[list(p) for p in anel] for anel in aneis],
+        "cerberus": [list(p) for p in pts_cerberus],
+        "rascunho": {"poligonos": poligonos_rascunho, "editavel": rascunho_editavel, "mostrar": mostrar_rascunho},
+        "distancia": (
+            {"a": list(distancia[1]), "b": list(distancia[2]), "texto": f"{distancia[0]:,.0f}".replace(",", ".")}
+            if distancia
+            else None
+        ),
+    }
     contagem = {
         "pontos_extraidos": len(pts),
         "poligonos_extraidos": len(aneis),
         "pontos_cerberus": len(pts_cerberus),
-        "poligonos_montados": len(aneis_montados),
+        "poligonos_montados": sum(len({(v["lat"], v["lon"]) for v in g["vertices"]}) >= 3 for g in poligonos_rascunho),
         "maior_distancia_m": distancia[0] if distancia else None,
     }
-    return mapa.get_root().render(), contagem
+    return dados, contagem
+
+
+def exibir_mapa(
+    dados: dict[str, Any],
+    *,
+    key: str,
+    on_vertice_movido: Callable[[], None] | None = None,
+) -> Any:
+    """Monta o mapa com os ``dados`` de ``dados_mapa``.
+
+    Ao arrastar um vértice do rascunho, ``on_vertice_movido`` é chamado antes da
+    nova execução do script; o vértice movido ({ponto, lat, lon}) está em
+    ``st.session_state[key].vertice_movido``.
+    """
+    return _COMPONENTE(
+        key=key,
+        data=dados,
+        height=dados["altura"],
+        on_vertice_movido_change=on_vertice_movido or (lambda: None),
+    )

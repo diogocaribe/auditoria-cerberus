@@ -111,9 +111,8 @@ def montar(vertices: pd.DataFrame) -> dict[str, Any]:
     polígono tem 3 vértices distintos), ``area_ha`` (soma) e ``grupos``: ``grupo``,
     ``n_vertices``, ``area_ha`` (``None`` se não fecha) e ``simples`` (não se cruza).
     """
-    validos = vertices.dropna(subset=["poligono", "ordem", "latitude", "longitude"])
     grupos, montados = [], []
-    for grupo, linhas in validos.sort_values(["poligono", "ordem", "ponto"]).groupby("poligono", sort=True):
+    for grupo, linhas in _validos(vertices).groupby("poligono", sort=True):
         anel: list[tuple[float, float]] = []
         for lon, lat in zip(linhas["longitude"].astype(float), linhas["latitude"].astype(float)):
             if not anel or anel[-1] != (lon, lat):
@@ -134,3 +133,37 @@ def montar(vertices: pd.DataFrame) -> dict[str, Any]:
         "area_ha": sum(g["area_ha"] for g in grupos if g["area_ha"] is not None) if montados else None,
         "grupos": grupos,
     }
+
+
+def _validos(vertices: pd.DataFrame) -> pd.DataFrame:
+    """Linhas com polígono, ordem e coordenada, na ordem do contorno."""
+    validos = vertices.dropna(subset=["poligono", "ordem", "latitude", "longitude"])
+    return validos.sort_values(["poligono", "ordem", "ponto"])
+
+
+def vertices_do_rascunho(vertices: pd.DataFrame) -> list[dict[str, Any]]:
+    """Vértices do rascunho por polígono, na ordem do contorno, para o mapa editável.
+
+    Cada polígono vem como ``grupo`` e ``vertices`` ({ponto, lat, lon}); diferente de
+    ``montar``, inclui os polígonos que ainda não fecham, para poderem ser corrigidos.
+    """
+    return [
+        {
+            "grupo": int(grupo),
+            "vertices": [
+                {"ponto": int(p), "lat": float(lat), "lon": float(lon)}
+                for p, lat, lon in zip(linhas["ponto"], linhas["latitude"], linhas["longitude"])
+            ],
+        }
+        for grupo, linhas in _validos(vertices).groupby("poligono", sort=True)
+    ]
+
+
+def mover_vertice(vertices: pd.DataFrame, ponto: int, lat: float, lon: float) -> pd.DataFrame:
+    """Cópia da tabela com a coordenada do ``ponto`` trocada (vértice arrastado no mapa)."""
+    movida = vertices.copy()
+    linha = movida["ponto"] == int(ponto)
+    if not linha.any():
+        raise KeyError(f"ponto {ponto} não está na tabela")
+    movida.loc[linha, ["latitude", "longitude"]] = [float(lat), float(lon)]
+    return movida

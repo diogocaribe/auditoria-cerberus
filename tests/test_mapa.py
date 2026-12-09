@@ -1,6 +1,8 @@
 import pytest
 
-from auditoria_cerberus.mapa import distancia_m, maior_distancia, montar_mapa
+from pathlib import Path
+
+from auditoria_cerberus.mapa import dados_mapa, distancia_m, maior_distancia
 
 
 def test_distancia_de_um_grau_de_latitude():
@@ -18,30 +20,68 @@ def test_maior_distancia_precisa_de_dois_pontos_distintos():
     assert maior_distancia([(-12.0, -38.0), (-12.0, -38.0)]) is None
 
 
+RASCUNHO = [
+    {
+        "grupo": 1,
+        "vertices": [
+            {"ponto": 1, "lat": -12.0, "lon": -38.0},
+            {"ponto": 2, "lat": -12.1, "lon": -38.0},
+            {"ponto": 3, "lat": -12.1, "lon": -37.9},
+        ],
+    },
+    {"grupo": 2, "vertices": [{"ponto": 4, "lat": -12.2, "lon": -37.9}]},
+]
+
+
 def test_mapa_mede_a_distancia_entre_todos_os_pontos_exibidos():
     extraidos = {"type": "MultiPoint", "coordinates": [[-38.0, -12.0], [-38.0, -12.001]]}
     cerberus = {"type": "Point", "coordinates": [-38.0, -13.0]}
-    montado = {"type": "Polygon", "coordinates": [[[-38, -12], [-38, -12.1], [-37.9, -12.1], [-38, -12]]]}
 
-    html, contagem = montar_mapa(extraidos, None, cerberus, altura=400, poligono_montado=montado)
+    dados, contagem = dados_mapa(extraidos, None, cerberus, altura=400, rascunho=RASCUNHO)
 
     assert contagem["maior_distancia_m"] == pytest.approx(111_195, rel=1e-3)
-    assert contagem["poligonos_montados"] == 1
-    assert "Rascunho: polígono 1 (3 vértices)" in html
-    assert "Maior distância entre os pontos exibidos" in html
+    assert dados["distancia"]["texto"] == "111.195"
+    assert {tuple(dados["distancia"]["a"]), tuple(dados["distancia"]["b"])} == {(-12.0, -38.0), (-13.0, -38.0)}
 
 
-def test_mapa_base_e_so_a_imagem_esri():
-    import re
+def test_rascunho_vai_para_o_mapa_com_o_numero_dos_pontos():
+    dados, contagem = dados_mapa(None, None, None, altura=300, rascunho=RASCUNHO, rascunho_editavel=True)
 
-    html, _ = montar_mapa(None, None, None, altura=300)
-    camadas = re.findall(r'L\.tileLayer\(\s*"([^"]+)', html)
-    assert len(camadas) == 1 and "arcgisonline" in camadas[0]
+    assert dados["rascunho"]["editavel"] is True
+    assert [g["grupo"] for g in dados["rascunho"]["poligonos"]] == [1, 2]
+    assert dados["rascunho"]["poligonos"][0]["vertices"][2] == {"ponto": 3, "lat": -12.1, "lon": -37.9}
+    assert contagem["poligonos_montados"] == 1  # o polígono 2 ainda não fecha
+    assert dados["limites"] == [[-12.2, -38.0], [-12.0, -37.9]]
 
 
-def test_botao_direito_copia_a_coordenada():
-    html, _ = montar_mapa(None, None, None, altura=300, datum_extracao="SAD 69")
+def test_mapa_converte_geojson_para_lat_lon():
+    poligono = {"type": "Polygon", "coordinates": [[[-38, -12], [-38, -12.1], [-37.9, -12.1], [-38, -12]]]}
+    dados, contagem = dados_mapa(
+        {"type": "Point", "coordinates": [-38.5, -12.5]}, poligono, None, altura=300, datum_extracao="SAD 69"
+    )
 
-    assert '.on("contextmenu"' in html
-    assert "navigator.clipboard.writeText" in html
-    assert "(SAD 69)" in html
+    assert dados["pontos"] == [[-12.5, -38.5]]
+    assert dados["poligonos"][0][1] == [-12.1, -38.0]
+    assert dados["datum_extracao"] == "SAD 69"
+    assert contagem == {
+        "pontos_extraidos": 1,
+        "poligonos_extraidos": 1,
+        "pontos_cerberus": 0,
+        "poligonos_montados": 0,
+        "maior_distancia_m": None,
+    }
+
+
+def test_mapa_vazio_nao_tem_limites():
+    dados, _ = dados_mapa(None, None, None, altura=300)
+    assert dados["limites"] is None
+    assert dados["rascunho"]["poligonos"] == []
+
+
+def test_componente_usa_so_a_imagem_esri_e_copia_a_coordenada():
+    js = (Path(__file__).parents[1] / "src" / "auditoria_cerberus" / "mapa.js").read_text()
+
+    assert js.count("L.tileLayer(") == 1 and "arcgisonline" in js
+    assert 'on("contextmenu"' in js and "navigator.clipboard.writeText" in js
+    assert 'setTriggerValue("vertice_movido"' in js
+    assert "Streamlit." not in js  # só a API v2 dos componentes

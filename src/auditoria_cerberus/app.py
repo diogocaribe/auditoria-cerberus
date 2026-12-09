@@ -12,7 +12,7 @@ import streamlit as st
 from auditoria_cerberus.infra import db
 from auditoria_cerberus.destaque import Resultado, destacar, situacao
 from auditoria_cerberus import montagem as montagem_mod
-from auditoria_cerberus.mapa import montar_mapa
+from auditoria_cerberus.mapa import dados_mapa, exibir_mapa
 
 ALTURA_PAINEL = 820
 
@@ -417,6 +417,22 @@ with col_extraido:
 
 # ---------------------------------------------------------------- 3) Mapa
 
+def mover_vertice_do_mapa() -> None:
+    """Leva para a tabela do rascunho o vértice arrastado no mapa da execução anterior."""
+    movido = st.session_state["mapa"].vertice_movido
+    chave = st.session_state.get("rascunho_em_edicao")
+    if not movido or not chave or chave not in st.session_state:
+        return
+    rascunho = st.session_state[chave]
+    try:
+        rascunho["vertices"] = montagem_mod.mover_vertice(
+            rascunho["vertices"], movido["ponto"], movido["lat"], movido["lon"]
+        )
+    except KeyError:
+        return  # vértice de um rascunho que já não está na tela
+    rascunho["versao"] += 1  # os editores recomeçam da tabela com o vértice movido
+
+
 with col_mapa:
     st.subheader(":material/map: Mapa", divider="gray")
     # Datum por camada: cada origem (extração e Cerberus) tem o seu seletor, exibido só
@@ -454,6 +470,8 @@ with col_mapa:
     # validação abaixo deles: reserva os lugares agora e desenha no fim.
     lugar_mapa = st.container()
     lugar_legenda = st.container()
+    # Rascunho que o mapa desta execução vai editar (definido em montar_poligono).
+    st.session_state["rascunho_em_edicao"] = None
 
     # A validação depende do arranjo do que foi extraído do texto.
     n_pontos = len((geoms["pontos"] or {}).get("coordinates") or [])
@@ -501,9 +519,20 @@ with col_mapa:
         )
         if n_poligonos != automatico:
             sugerido = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"], int(n_poligonos)) or sugerido
-        vertices = montagem_mod.tabela_vertices(geoms["pontos"], sugerido["grupos"])
         # As edições valem para um número de polígonos e um datum: mudando, recomeçam.
-        sufixo = f"{processo_id}_{n_poligonos}_{datuns['extracao']}"
+        # A tabela corrigida (na tela e no mapa) fica no Session State; arrastar um
+        # vértice no mapa troca a versão, e os editores recomeçam da tabela corrigida.
+        chave_rascunho = f"rascunho_{processo_id}_{n_poligonos}_{datuns['extracao']}"
+        if chave_rascunho not in st.session_state:
+            st.session_state[chave_rascunho] = {
+                "vertices": montagem_mod.tabela_vertices(geoms["pontos"], sugerido["grupos"]),
+                "sugerido": sugerido["grupos"],
+                "versao": 0,
+            }
+        st.session_state["rascunho_em_edicao"] = chave_rascunho
+        rascunho = st.session_state[chave_rascunho]
+        vertices = rascunho["vertices"]
+        sufixo = f"{chave_rascunho}_{rascunho['versao']}"
         colunas = {
             "ponto": st.column_config.NumberColumn("Ponto", help="Número do ponto extraído (tooltip do mapa)"),
             "poligono": st.column_config.NumberColumn("Polígono", min_value=1, max_value=int(n_poligonos), step=1),
@@ -516,7 +545,10 @@ with col_mapa:
 
         if not passo_a_passo:
             st.markdown("**Coordenadas do rascunho**")
-            st.caption("Edite polígono, ordem ou coordenada: o rascunho do mapa acompanha a tabela.")
+            st.caption(
+                "Edite polígono, ordem ou coordenada, ou arraste os vértices do rascunho no mapa: "
+                "tabela e mapa andam juntos."
+            )
             vertices = st.data_editor(
                 vertices,
                 column_config=colunas,
@@ -526,7 +558,7 @@ with col_mapa:
                 key=f"editor_rascunho_{sufixo}",
                 alt="Pontos extraídos com o polígono e a ordem no rascunho, todos editáveis",
             )
-            return _fechar_montagem(vertices)
+            return _fechar_montagem(vertices, chave_rascunho)
 
         st.markdown("**2. Ordem dos vértices**")
         ordem_ok = pergunta(
@@ -549,7 +581,7 @@ with col_mapa:
         coordenada_errada = pergunta(
             "Alguma coordenada está muito errada?", ["Sim", "Não"], "geom_coordenada_errada",
             "Corrija a latitude ou a longitude do ponto que caiu longe dos demais "
-            f"(em {datuns['extracao']}, o datum do mapa).",
+            f"(em {datuns['extracao']}, o datum do mapa), ou arraste o vértice no mapa.",
         )
         if coordenada_errada == "Sim":
             vertices = st.data_editor(
@@ -562,23 +594,38 @@ with col_mapa:
                 alt="Vértices dos polígonos montados: latitude e longitude editáveis",
             )
 
-        return _fechar_montagem(vertices)
+        return _fechar_montagem(vertices, chave_rascunho)
 
-    def _fechar_montagem(vertices: pd.DataFrame) -> dict[str, Any]:
+    def _fechar_montagem(vertices: pd.DataFrame, chave_rascunho: str) -> dict[str, Any]:
+        st.session_state[chave_rascunho]["vertices"] = vertices
         resultado = montagem_mod.montar(vertices)
+        resultado["vertices"] = vertices
         if not resultado["geom"]:
             st.warning("Nenhum polígono fecha: cada um precisa de 3 vértices que não estejam em linha.")
         for g in resultado["grupos"]:
             if g["simples"] is False:
                 st.warning(f"O contorno do polígono {g['grupo']} cruza a si mesmo: confira a ordem dos vértices.")
-        st.button(
-            "Finalizar e salvar",
-            icon=":material/save:",
-            type="primary",
-            disabled=True,
-            help="Ainda não disponível: gravará os polígonos montados no banco.",
-        )
+        with st.container(horizontal=True):
+            st.button(
+                "Desfazer correções",
+                icon=":material/undo:",
+                on_click=desfazer_correcoes,
+                args=(chave_rascunho,),
+                help="Volta o rascunho à sugestão automática, descartando o que foi editado na tabela e no mapa.",
+            )
+            st.button(
+                "Finalizar e salvar",
+                icon=":material/save:",
+                type="primary",
+                disabled=True,
+                help="Ainda não disponível: gravará os polígonos montados no banco.",
+            )
         return resultado
+
+    def desfazer_correcoes(chave_rascunho: str) -> None:
+        rascunho = st.session_state[chave_rascunho]
+        rascunho["vertices"] = montagem_mod.tabela_vertices(geoms["pontos"], rascunho["sugerido"])
+        rascunho["versao"] += 1
 
     def pontos_formam_poligono(sugerido: dict[str, Any] | None, ajuda: str) -> str | None:
         """Pergunta se os pontos geram polígono; ``None`` também quando não há como montar."""
@@ -624,14 +671,16 @@ with col_mapa:
     elif n_pontos:
         st.info("Auto com um único ponto: a avaliação é feita em outro fluxo.", icon=":material/alt_route:")
 
-    html_mapa, contagem = montar_mapa(
+    dados, contagem = dados_mapa(
         geoms["pontos"],
         geoms["poligonos"],
         geoms["cerberus"],
         altura=ALTURA_PAINEL - 60,
         datum_extracao=datuns["extracao"],
         datum_cerberus=datuns["cerberus"],
-        poligono_montado=montagem["geom"] if montagem else None,
+        rascunho=montagem_mod.vertices_do_rascunho(montagem["vertices"]) if montagem else None,
+        rascunho_editavel=montagem is not None,
+        vista=f"{processo_id}|{datuns['extracao']}|{datuns['cerberus']}",
     )
     legenda = [
         f":blue[● Pontos extraídos: {contagem['pontos_extraidos']}]",
@@ -658,8 +707,4 @@ with col_mapa:
     with lugar_mapa:
         if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
             st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")
-        st.iframe(
-            html_mapa,
-            height=ALTURA_PAINEL - 60,
-            alt="Mapa com pontos e polígonos extraídos do texto e as coordenadas do Cerberus",
-        )
+        exibir_mapa(dados, key="mapa", on_vertice_movido=mover_vertice_do_mapa)

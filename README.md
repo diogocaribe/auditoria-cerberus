@@ -12,7 +12,10 @@ src/auditoria_cerberus/
 │   ├── conexao.py  # ConexaoCerberus: conexão com o Postgres, somente leitura
 │   └── db.py       # consultas ao banco (silver.* e auto_infracao.*), com cache
 ├── destaque.py   # destaca no texto do auto os trechos que foram extraídos
-└── mapa.py       # mapa Leaflet (folium) com os pontos e polígonos do auto
+├── montagem.py   # rascunho editável dos polígonos montados com os pontos
+├── mapa.py       # mapa Leaflet (componente Streamlit v2) com os pontos e polígonos do auto
+├── mapa.js       # frontend do mapa: Leaflet, vértices do rascunho arrastáveis
+└── mapa.css
 tests/
 ├── test_conexao.py   # ConexaoCerberus, sem banco (psycopg.connect simulado)
 ├── test_db.py        # db usa a ConexaoCerberus, sem banco
