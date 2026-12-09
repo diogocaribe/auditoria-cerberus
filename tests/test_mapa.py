@@ -49,7 +49,9 @@ def test_rascunho_vai_para_o_mapa_com_o_numero_dos_pontos():
 
     assert dados["rascunho"]["editavel"] is True
     assert [g["grupo"] for g in dados["rascunho"]["poligonos"]] == [1, 2]
-    assert dados["rascunho"]["poligonos"][0]["vertices"][2] == {"ponto": 3, "lat": -12.1, "lon": -37.9}
+    assert dados["rascunho"]["poligonos"][0]["vertices"][2] == {
+        "ponto": 3, "lat": -12.1, "lon": -37.9, "adicionado": False
+    }
     assert contagem["poligonos_montados"] == 1  # o polígono 2 ainda não fecha
     assert dados["limites"] == [[-12.2, -38.0], [-12.0, -37.9]]
 
@@ -83,5 +85,6 @@ def test_componente_usa_so_a_imagem_esri_e_copia_a_coordenada():
 
     assert js.count("L.tileLayer(") == 1 and "arcgisonline" in js
     assert 'on("contextmenu"' in js and "navigator.clipboard.writeText" in js
-    assert 'setTriggerValue("vertice_movido"' in js
+    assert 'setTriggerValue("edicao"' in js
+    assert all(f'acao: "{acao}"' in js for acao in ("mover", "inserir", "remover"))
     assert "Streamlit." not in js  # só a API v2 dos componentes

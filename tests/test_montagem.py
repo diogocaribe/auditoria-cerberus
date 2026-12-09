@@ -5,7 +5,9 @@ from auditoria_cerberus.montagem import (
     area_ha,
     contorno_simples,
     montar,
+    inserir_vertice,
     mover_vertice,
+    remover_vertice,
     tabela_vertices,
     vertices_do_rascunho,
 )
@@ -34,6 +36,7 @@ def test_tabela_liga_vertices_aos_pontos():
     assert df["poligono"].tolist()[:4] == [1, 1, 1, 1]
     assert pd.isna(df.loc[4, "poligono"]) and pd.isna(df.loc[4, "ordem"])  # interior: fora
     assert df.loc[0, ["latitude", "longitude"]].tolist() == [0.0, 0.0]
+    assert set(df["origem"]) == {"texto"}
 
 
 def test_tabela_ponto_repetido_fica_fora():
@@ -54,7 +57,9 @@ def test_contorno_cruzado_nao_e_simples():
 
 
 def _vertices(linhas):
-    return pd.DataFrame(linhas, columns=["ponto", "poligono", "ordem", "latitude", "longitude"])
+    df = pd.DataFrame(linhas, columns=["ponto", "poligono", "ordem", "latitude", "longitude"])
+    df["origem"] = "texto"
+    return df.astype({"ponto": "int64", "poligono": "Int64", "ordem": "Int64", "origem": "string"})
 
 
 def test_montar_respeita_a_ordem_editada():
@@ -94,7 +99,7 @@ def test_vertices_do_rascunho_na_ordem_do_contorno():
 
     assert [g["grupo"] for g in rascunho] == [1, 2]  # o 2 não fecha, mas vai para o mapa
     assert [v["ponto"] for v in rascunho[0]["vertices"]] == [2, 1, 3, 4]
-    assert rascunho[0]["vertices"][0] == {"ponto": 2, "lat": 0.0, "lon": 0.001}
+    assert rascunho[0]["vertices"][0] == {"ponto": 2, "lat": 0.0, "lon": 0.001, "adicionado": False}
 
 
 def test_mover_vertice_troca_so_a_coordenada_do_ponto():
@@ -107,3 +112,40 @@ def test_mover_vertice_troca_so_a_coordenada_do_ponto():
     assert movida.drop(index=2).equals(df.drop(index=2))
     with pytest.raises(KeyError):
         mover_vertice(df, 99, 0.0, 0.0)
+
+
+def _quadrado():
+    return _vertices([(i, 1, i, lat, lon) for i, (lon, lat) in enumerate(QUADRADO, 1)] + [(5, None, None, 9.0, 9.0)])
+
+
+def test_inserir_vertice_depois_do_ponto():
+    df = inserir_vertice(_quadrado(), 1, 2, 0.0005, 0.0015)
+
+    novo = df[df["ponto"] == 6].iloc[0]
+    assert novo["origem"] == "mapa" and novo["poligono"] == 1
+    assert [v["ponto"] for v in vertices_do_rascunho(df)[0]["vertices"]] == [1, 2, 6, 3, 4]
+    assert vertices_do_rascunho(df)[0]["vertices"][2]["adicionado"] is True
+    assert montar(df)["grupos"][0]["n_vertices"] == 5
+    with pytest.raises(KeyError):
+        inserir_vertice(_quadrado(), 1, 5, 0.0, 0.0)  # o ponto 5 não está no polígono
+
+
+def test_inserir_depois_do_ultimo_fecha_pelo_lado_final():
+    df = inserir_vertice(_quadrado(), 1, 4, -0.0005, 0.0005)
+    assert [v["ponto"] for v in vertices_do_rascunho(df)[0]["vertices"]] == [1, 2, 3, 4, 6]
+
+
+def test_remover_ponto_extraido_deixa_a_linha_sem_poligono():
+    df = remover_vertice(_quadrado(), 2)
+
+    assert len(df) == 5
+    assert pd.isna(df.loc[1, "poligono"]) and pd.isna(df.loc[1, "ordem"])
+    assert [v["ponto"] for v in vertices_do_rascunho(df)[0]["vertices"]] == [1, 3, 4]
+    assert df.loc[df["ponto"] == 4, "ordem"].item() == 3  # renumerado
+
+
+def test_remover_vertice_adicionado_tira_a_linha():
+    df = remover_vertice(inserir_vertice(_quadrado(), 1, 2, 0.0005, 0.0015), 6)
+
+    assert df["ponto"].tolist() == [1, 2, 3, 4, 5]
+    assert montar(df)["area_ha"] == pytest.approx(montar(_quadrado())["area_ha"])

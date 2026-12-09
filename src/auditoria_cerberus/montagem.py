@@ -1,8 +1,10 @@
 """Montagem, editável na tela, de polígonos a partir dos pontos extraídos.
 
 O banco sugere os polígonos (``db.poligono_dos_pontos``). Aqui essa sugestão vira
-uma tabela de vértices (ponto, polígono, ordem, latitude, longitude) que quem confere
-pode corrigir, e a tabela corrigida vira de novo polígonos.
+uma tabela de vértices (ponto, polígono, ordem, latitude, longitude, origem) que quem
+confere pode corrigir, na tela ou no mapa, e a tabela corrigida vira de novo polígonos.
+Os pontos extraídos têm origem "texto"; vértices inseridos no mapa, origem "mapa", e
+números depois dos extraídos.
 """
 
 import math
@@ -12,7 +14,9 @@ import pandas as pd
 
 from auditoria_cerberus.mapa import RAIO_TERRA_M
 
-COLUNAS = ["ponto", "poligono", "ordem", "latitude", "longitude"]
+COLUNAS = ["ponto", "origem", "poligono", "ordem", "latitude", "longitude"]
+ORIGEM_TEXTO = "texto"
+ORIGEM_MAPA = "mapa"
 
 
 def _lonlat(geojson: dict[str, Any] | None) -> list[tuple[float, float]]:
@@ -35,7 +39,7 @@ def tabela_vertices(pontos: dict[str, Any] | None, grupos: list[dict[str, Any]])
     """
     coords = _lonlat(pontos)
     linhas = [
-        {"ponto": i, "poligono": None, "ordem": None, "latitude": lat, "longitude": lon}
+        {"ponto": i, "poligono": None, "ordem": None, "latitude": lat, "longitude": lon, "origem": ORIGEM_TEXTO}
         for i, (lon, lat) in enumerate(coords, start=1)
     ]
     por_coordenada: dict[tuple[float, float], int] = {}
@@ -50,8 +54,11 @@ def tabela_vertices(pontos: dict[str, Any] | None, grupos: list[dict[str, Any]])
             if i is not None and linhas[i]["poligono"] is None:
                 linhas[i]["poligono"] = int(g["grupo"])
                 linhas[i]["ordem"] = ordem
-    df = pd.DataFrame(linhas, columns=COLUNAS)
-    return df.astype({"ponto": "int64", "poligono": "Int64", "ordem": "Int64"})
+    return _tipos(pd.DataFrame(linhas, columns=COLUNAS))
+
+
+def _tipos(df: pd.DataFrame) -> pd.DataFrame:
+    return df.astype({"ponto": "int64", "poligono": "Int64", "ordem": "Int64", "origem": "string"})
 
 
 def area_ha(anel: list[tuple[float, float]]) -> float:
@@ -144,15 +151,16 @@ def _validos(vertices: pd.DataFrame) -> pd.DataFrame:
 def vertices_do_rascunho(vertices: pd.DataFrame) -> list[dict[str, Any]]:
     """Vértices do rascunho por polígono, na ordem do contorno, para o mapa editável.
 
-    Cada polígono vem como ``grupo`` e ``vertices`` ({ponto, lat, lon}); diferente de
+    Cada polígono vem como ``grupo`` e ``vertices`` ({ponto, lat, lon, adicionado});
+    ``adicionado`` marca os vértices inseridos no mapa. Diferente de
     ``montar``, inclui os polígonos que ainda não fecham, para poderem ser corrigidos.
     """
     return [
         {
             "grupo": int(grupo),
             "vertices": [
-                {"ponto": int(p), "lat": float(lat), "lon": float(lon)}
-                for p, lat, lon in zip(linhas["ponto"], linhas["latitude"], linhas["longitude"])
+                {"ponto": int(p), "lat": float(lat), "lon": float(lon), "adicionado": o == ORIGEM_MAPA}
+                for p, lat, lon, o in zip(linhas["ponto"], linhas["latitude"], linhas["longitude"], linhas["origem"])
             ],
         }
         for grupo, linhas in _validos(vertices).groupby("poligono", sort=True)
@@ -167,3 +175,57 @@ def mover_vertice(vertices: pd.DataFrame, ponto: int, lat: float, lon: float) ->
         raise KeyError(f"ponto {ponto} não está na tabela")
     movida.loc[linha, ["latitude", "longitude"]] = [float(lat), float(lon)]
     return movida
+
+
+def _renumerar(vertices: pd.DataFrame, grupo: int, sequencia: list[int]) -> pd.DataFrame:
+    """Ordem 1..n do polígono ``grupo`` na ``sequencia`` de pontos dada."""
+    vertices = vertices.copy()
+    for ordem, ponto in enumerate(sequencia, start=1):
+        vertices.loc[vertices["ponto"] == ponto, "ordem"] = ordem
+    return vertices
+
+
+def _sequencia(vertices: pd.DataFrame, grupo: int) -> list[int]:
+    validos = _validos(vertices)
+    return validos.loc[validos["poligono"] == grupo, "ponto"].astype(int).tolist()
+
+
+def inserir_vertice(vertices: pd.DataFrame, grupo: int, depois_de: int, lat: float, lon: float) -> pd.DataFrame:
+    """Cópia da tabela com um vértice novo (origem "mapa") no polígono ``grupo``.
+
+    O vértice entra no contorno logo depois do ponto ``depois_de``, com o número
+    seguinte ao maior da tabela; a ordem do polígono é renumerada de 1 a n.
+    """
+    sequencia = _sequencia(vertices, int(grupo))
+    if int(depois_de) not in sequencia:
+        raise KeyError(f"ponto {depois_de} não está no polígono {grupo}")
+    novo = int(vertices["ponto"].max()) + 1 if len(vertices) else 1
+    linha = pd.DataFrame(
+        [{"ponto": novo, "poligono": int(grupo), "ordem": None, "latitude": float(lat),
+          "longitude": float(lon), "origem": ORIGEM_MAPA}],
+        columns=COLUNAS,
+    )
+    vertices = _tipos(pd.concat([vertices, _tipos(linha)], ignore_index=True))
+    sequencia.insert(sequencia.index(int(depois_de)) + 1, novo)
+    return _renumerar(vertices, int(grupo), sequencia)
+
+
+def remover_vertice(vertices: pd.DataFrame, ponto: int) -> pd.DataFrame:
+    """Cópia da tabela sem o vértice ``ponto`` no contorno.
+
+    Ponto extraído do texto continua na tabela, sem polígono e sem ordem (pode voltar
+    pela tabela); vértice inserido no mapa sai da tabela. A ordem do polígono é
+    renumerada de 1 a n.
+    """
+    linha = vertices["ponto"] == int(ponto)
+    if not linha.any():
+        raise KeyError(f"ponto {ponto} não está na tabela")
+    grupo = vertices.loc[linha, "poligono"].iloc[0]
+    if vertices.loc[linha, "origem"].iloc[0] == ORIGEM_MAPA:
+        vertices = vertices.loc[~linha].reset_index(drop=True)
+    else:
+        vertices = vertices.copy()
+        vertices.loc[linha, ["poligono", "ordem"]] = pd.NA
+    if pd.isna(grupo):
+        return vertices
+    return _renumerar(vertices, int(grupo), _sequencia(vertices, int(grupo)))

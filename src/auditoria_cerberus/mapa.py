@@ -2,8 +2,8 @@
 
 O mapa é um componente Streamlit v2 (``mapa.js``/``mapa.css``): o Python manda as
 camadas como dados e o navegador desenha com Leaflet. Os vértices do rascunho dos
-polígonos podem ser arrastados; cada arraste volta ao Python como o gatilho
-``vertice_movido`` ({ponto, lat, lon}).
+polígonos podem ser movidos, inseridos e removidos no mapa; cada edição volta ao
+Python como o gatilho ``edicao`` (veja ``mapa.js``).
 
 Nenhum texto vindo do banco ou do LLM entra no mapa: rótulos e tooltips são
 montados apenas com números (índices e coordenadas) e com o nome do datum.
@@ -101,8 +101,8 @@ def dados_mapa(
 
     ``rascunho`` são os polígonos montados a partir dos pontos extraídos (em
     ``datum_extracao``), como ``montagem.vertices_do_rascunho`` os devolve: ``grupo``
-    e ``vertices`` ({ponto, lat, lon}) na ordem do contorno. Com
-    ``rascunho_editavel`` os vértices podem ser arrastados; com
+    e ``vertices`` ({ponto, lat, lon, adicionado}) na ordem do contorno. Com
+    ``rascunho_editavel`` os vértices podem ser movidos, inseridos e removidos; com
     ``mostrar_rascunho=False`` a camada começa desligada.
     ``vista`` identifica o enquadramento: quando muda, o mapa volta a enquadrar as
     feições; enquanto é o mesmo, zoom e posição ficam onde quem confere deixou.
@@ -118,7 +118,13 @@ def dados_mapa(
         {
             "grupo": int(g["grupo"]),
             "vertices": [
-                {"ponto": int(v["ponto"]), "lat": float(v["lat"]), "lon": float(v["lon"])} for v in g["vertices"]
+                {
+                    "ponto": int(v["ponto"]),
+                    "lat": float(v["lat"]),
+                    "lon": float(v["lon"]),
+                    "adicionado": bool(v.get("adicionado", False)),
+                }
+                for v in g["vertices"]
             ],
         }
         for g in rascunho or []
@@ -164,17 +170,17 @@ def exibir_mapa(
     dados: dict[str, Any],
     *,
     key: str,
-    on_vertice_movido: Callable[[], None] | None = None,
+    on_edicao: Callable[[], None] | None = None,
 ) -> Any:
     """Monta o mapa com os ``dados`` de ``dados_mapa``.
 
-    Ao arrastar um vértice do rascunho, ``on_vertice_movido`` é chamado antes da
-    nova execução do script; o vértice movido ({ponto, lat, lon}) está em
-    ``st.session_state[key].vertice_movido``.
+    A cada edição do rascunho no mapa, ``on_edicao`` é chamado antes da nova execução
+    do script; a edição está em ``st.session_state[key].edicao``: ``acao`` "mover"
+    ({ponto, lat, lon}), "inserir" ({grupo, depois_de, lat, lon}) ou "remover" ({ponto}).
     """
     return _COMPONENTE(
         key=key,
         data=dados,
         height=dados["altura"],
-        on_vertice_movido_change=on_vertice_movido or (lambda: None),
+        on_edicao_change=on_edicao or (lambda: None),
     )

@@ -15,3 +15,17 @@
 .leaflet-marker-draggable.vertice-rascunho {
   cursor: move;
 }
+
+/* Vértice adicionado no mapa: preenchido de roxo. */
+.vertice-rascunho.adicionado {
+  background: #c4b5fd;
+}
+
+/* Alça no meio de um lado: arrastar ou clicar insere um vértice. */
+.vertice-novo {
+  background: rgba(255, 255, 255, 0.55);
+  border: 2px solid #7c3aed;
+  border-radius: 50%;
+  box-sizing: border-box;
+  cursor: copy;
+}

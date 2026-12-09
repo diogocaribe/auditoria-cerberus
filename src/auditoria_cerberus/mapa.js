@@ -2,8 +2,11 @@
 //
 // Python manda as camadas em `data` a cada execução; o mapa é criado uma vez por
 // instância e só tem as camadas redesenhadas, para não perder zoom, posição e as
-// camadas ligadas/desligadas. Arrastar um vértice do rascunho dispara o gatilho
-// `vertice_movido` com {ponto, lat, lon}.
+// camadas ligadas/desligadas. Cada edição do rascunho dispara o gatilho `edicao`:
+//   - arrastar um vértice: {acao: "mover", ponto, lat, lon};
+//   - arrastar (ou clicar) a alça no meio de um lado: {acao: "inserir", grupo,
+//     depois_de, lat, lon}, um vértice novo depois do ponto `depois_de`;
+//   - botão direito num vértice: {acao: "remover", ponto}.
 //
 // Nenhum texto do banco ou do LLM chega aqui: rótulos são montados só com números
 // e com o nome do datum, que vem de uma lista fixa.
@@ -73,40 +76,77 @@ function criar(L, alvo) {
   return inst;
 }
 
+const arredondar = (latlng) => ({ lat: Number(latlng.lat.toFixed(7)), lon: Number(latlng.lng.toFixed(7)) });
+
 function desenharRascunho(L, inst, rascunho) {
   const grupo = inst.grupos.rascunho;
+  const editar = (edicao) => inst.setTriggerValue("edicao", edicao);
+
   for (const poligono of rascunho.poligonos) {
-    const latlngs = poligono.vertices.map((v) => L.latLng(v.lat, v.lon));
+    const vertices = poligono.vertices;
+    const latlngs = vertices.map((v) => L.latLng(v.lat, v.lon));
+    const fecha = latlngs.length >= 3;
     const estilo = { pane: "rascunho", color: COR.rascunho, weight: 2, dashArray: "6 4" };
-    const contorno =
-      latlngs.length >= 3
-        ? L.polygon(latlngs, { ...estilo, fill: true, fillOpacity: 0.15 })
-        : L.polyline(latlngs, estilo);
+    const contorno = fecha
+      ? L.polygon(latlngs, { ...estilo, fill: true, fillOpacity: 0.15 })
+      : L.polyline(latlngs, estilo);
     contorno.bindTooltip(`Rascunho: polígono ${poligono.grupo} (${latlngs.length} vértices)`, { sticky: true });
     contorno.addTo(grupo);
 
-    poligono.vertices.forEach((v, i) => {
+    // Alças no meio de cada lado (o de fechamento só se o contorno fecha).
+    const lados = fecha ? latlngs.length : latlngs.length - 1;
+    const meio = (i) => {
+      const a = latlngs[i];
+      const b = latlngs[(i + 1) % latlngs.length];
+      return L.latLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2);
+    };
+    const alcas = [];
+    if (rascunho.editavel) {
+      for (let i = 0; i < lados; i++) {
+        const alca = L.marker(meio(i), {
+          icon: L.divIcon({ className: "vertice-novo", iconSize: [10, 10] }),
+          draggable: true,
+          keyboard: false,
+        });
+        alca.bindTooltip("Arraste ou clique para inserir um vértice aqui");
+        const inserir = () =>
+          editar({ acao: "inserir", grupo: poligono.grupo, depois_de: vertices[i].ponto, ...arredondar(alca.getLatLng()) });
+        alca.on("dragstart", () => alca.closeTooltip());
+        alca.on("drag", () => {
+          const previa = [...latlngs];
+          previa.splice(i + 1, 0, alca.getLatLng());
+          contorno.setLatLngs(previa);
+        });
+        alca.on("dragend", inserir);
+        alca.on("click", inserir);
+        alca.addTo(grupo);
+        alcas.push(alca);
+      }
+    }
+
+    vertices.forEach((v, i) => {
       const vertice = L.marker(latlngs[i], {
-        icon: L.divIcon({ className: "vertice-rascunho", iconSize: [12, 12] }),
+        icon: L.divIcon({ className: `vertice-rascunho${v.adicionado ? " adicionado" : ""}`, iconSize: [12, 12] }),
         draggable: rascunho.editavel,
         autoPan: true,
         keyboard: false,
       });
-      const acao = rascunho.editavel ? " · arraste para corrigir" : "";
-      vertice.bindTooltip(`Rascunho: ponto ${v.ponto}, vértice ${i + 1} do polígono ${poligono.grupo}${acao}`);
+      const nome = v.adicionado ? `vértice ${v.ponto} (adicionado no mapa)` : `ponto ${v.ponto}`;
+      const acao = rascunho.editavel ? " · arraste para mover, botão direito para tirar do polígono" : "";
+      vertice.bindTooltip(`Rascunho: ${nome}, vértice ${i + 1} do polígono ${poligono.grupo}${acao}`);
       vertice.on("dragstart", () => vertice.closeTooltip());
       vertice.on("drag", () => {
         latlngs[i] = vertice.getLatLng();
         contorno.setLatLngs(latlngs);
+        alcas.forEach((alca, k) => alca.setLatLng(meio(k)));
       });
-      vertice.on("dragend", () => {
-        const p = vertice.getLatLng();
-        inst.setTriggerValue("vertice_movido", {
-          ponto: v.ponto,
-          lat: Number(p.lat.toFixed(7)),
-          lon: Number(p.lng.toFixed(7)),
+      vertice.on("dragend", () => editar({ acao: "mover", ponto: v.ponto, ...arredondar(vertice.getLatLng()) }));
+      if (rascunho.editavel) {
+        vertice.on("contextmenu", (e) => {
+          L.DomEvent.stop(e); // não copia a coordenada (menu do mapa)
+          editar({ acao: "remover", ponto: v.ponto });
         });
-      });
+      }
       vertice.addTo(grupo);
     });
   }

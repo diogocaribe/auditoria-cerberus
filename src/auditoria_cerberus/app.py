@@ -417,20 +417,30 @@ with col_extraido:
 
 # ---------------------------------------------------------------- 3) Mapa
 
-def mover_vertice_do_mapa() -> None:
-    """Leva para a tabela do rascunho o vértice arrastado no mapa da execução anterior."""
-    movido = st.session_state["mapa"].vertice_movido
+def editar_rascunho_no_mapa() -> None:
+    """Leva para a tabela do rascunho a edição feita no mapa da execução anterior."""
+    edicao = st.session_state["mapa"].edicao
     chave = st.session_state.get("rascunho_em_edicao")
-    if not movido or not chave or chave not in st.session_state:
+    if not edicao or not chave or chave not in st.session_state:
         return
     rascunho = st.session_state[chave]
+    vertices = rascunho["vertices"]
     try:
-        rascunho["vertices"] = montagem_mod.mover_vertice(
-            rascunho["vertices"], movido["ponto"], movido["lat"], movido["lon"]
-        )
+        match edicao["acao"]:
+            case "mover":
+                vertices = montagem_mod.mover_vertice(vertices, edicao["ponto"], edicao["lat"], edicao["lon"])
+            case "inserir":
+                vertices = montagem_mod.inserir_vertice(
+                    vertices, edicao["grupo"], edicao["depois_de"], edicao["lat"], edicao["lon"]
+                )
+            case "remover":
+                vertices = montagem_mod.remover_vertice(vertices, edicao["ponto"])
+            case _:
+                return
     except KeyError:
         return  # vértice de um rascunho que já não está na tela
-    rascunho["versao"] += 1  # os editores recomeçam da tabela com o vértice movido
+    rascunho["vertices"] = vertices
+    rascunho["versao"] += 1  # os editores recomeçam da tabela editada no mapa
 
 
 with col_mapa:
@@ -534,25 +544,31 @@ with col_mapa:
         vertices = rascunho["vertices"]
         sufixo = f"{chave_rascunho}_{rascunho['versao']}"
         colunas = {
-            "ponto": st.column_config.NumberColumn("Ponto", help="Número do ponto extraído (tooltip do mapa)"),
+            "ponto": st.column_config.NumberColumn(
+                "Ponto", help="Número do vértice (tooltip do mapa): os extraídos na ordem do texto, depois os do mapa"
+            ),
             "poligono": st.column_config.NumberColumn("Polígono", min_value=1, max_value=int(n_poligonos), step=1),
             "ordem": st.column_config.NumberColumn(
                 "Ordem", min_value=1, step=1, help="Posição do vértice no contorno. Vazio: fora do polígono."
             ),
             "latitude": st.column_config.NumberColumn("Latitude", format="%.6f", min_value=-90.0, max_value=90.0),
             "longitude": st.column_config.NumberColumn("Longitude", format="%.6f", min_value=-180.0, max_value=180.0),
+            "origem": st.column_config.TextColumn(
+                "Origem", help="texto: ponto extraído do auto; mapa: vértice inserido no mapa"
+            ),
         }
 
         if not passo_a_passo:
             st.markdown("**Coordenadas do rascunho**")
             st.caption(
-                "Edite polígono, ordem ou coordenada, ou arraste os vértices do rascunho no mapa: "
-                "tabela e mapa andam juntos."
+                "Edite polígono, ordem ou coordenada aqui ou no mapa: arraste um vértice para "
+                "movê-lo, a alça no meio de um lado para inserir outro, e use o botão direito "
+                "para tirá-lo do polígono. Tabela e mapa andam juntos."
             )
             vertices = st.data_editor(
                 vertices,
                 column_config=colunas,
-                disabled=["ponto"],
+                disabled=["ponto", "origem"],
                 hide_index=True,
                 num_rows="fixed",
                 key=f"editor_rascunho_{sufixo}",
@@ -570,7 +586,7 @@ with col_mapa:
             vertices = st.data_editor(
                 vertices,
                 column_config=colunas,
-                disabled=["ponto", "latitude", "longitude"],
+                disabled=["ponto", "latitude", "longitude", "origem"],
                 hide_index=True,
                 num_rows="fixed",
                 key=f"editor_ordem_{sufixo}",
@@ -587,7 +603,7 @@ with col_mapa:
             vertices = st.data_editor(
                 vertices,
                 column_config=colunas,
-                disabled=["ponto", "poligono", "ordem"],
+                disabled=["ponto", "poligono", "ordem", "origem"],
                 hide_index=True,
                 num_rows="fixed",
                 key=f"editor_coordenadas_{sufixo}",
@@ -707,4 +723,4 @@ with col_mapa:
     with lugar_mapa:
         if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
             st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")
-        exibir_mapa(dados, key="mapa", on_vertice_movido=mover_vertice_do_mapa)
+        exibir_mapa(dados, key="mapa", on_edicao=editar_rascunho_no_mapa)
