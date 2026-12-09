@@ -565,12 +565,12 @@ with col_mapa:
             )
 
         st.markdown("**3. Coordenadas**")
-        coordenada_errada = pergunta(
-            "Alguma coordenada está muito errada?", ["Sim", "Não"], "geom_coordenada_errada",
-            "Corrija a latitude ou a longitude do ponto que caiu longe dos demais "
-            f"(em {datuns['extracao']}, o datum do mapa), ou arraste o vértice no mapa.",
+        coordenadas_ok = pergunta(
+            "As coordenadas dos vértices estão corretas?", ["Sim", "Não"], "geom_coordenadas_ok",
+            "Se algum vértice caiu longe dos demais, corrija a latitude ou a longitude "
+            f"(em {datuns['extracao']}, o datum do mapa) ou arraste o vértice no mapa.",
         )
-        if coordenada_errada == "Sim":
+        if coordenadas_ok == "Não":
             vertices = st.data_editor(
                 vertices,
                 column_config=colunas,
