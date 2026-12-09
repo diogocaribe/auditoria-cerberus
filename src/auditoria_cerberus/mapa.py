@@ -118,7 +118,6 @@ def montar_mapa(
     datum_cerberus: str = "SIRGAS 2000",
     poligono_montado: dict[str, Any] | None = None,
     mostrar_poligono_montado: bool = True,
-    base_satelite: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Devolve o HTML do mapa e um resumo das feições desenhadas.
 
@@ -128,7 +127,7 @@ def montar_mapa(
 
     ``poligono_montado`` são os polígonos montados a partir dos pontos extraídos (em
     ``datum_extracao``); com ``mostrar_poligono_montado=False`` a camada vem desligada.
-    Com ``base_satelite``, o mapa abre na imagem de satélite (para conferir o terreno).
+    O mapa base é só a imagem de satélite da Esri.
     O botão direito do mouse copia a coordenada clicada ("lat, lon") para a área de
     transferência.
     A maior distância é medida entre todos os pontos desenhados (extraídos e do
@@ -147,11 +146,7 @@ def montar_mapa(
         control_scale=True,
         height=altura,
     )
-    # Só a camada de fundo escolhida começa ligada (as duas ligadas: a última cobre a outra).
-    folium.TileLayer("OpenStreetMap", name="OpenStreetMap", show=not base_satelite).add_to(mapa)
-    folium.TileLayer(
-        _ESRI_IMAGERY, name="Imagem de satélite (Esri)", attr="Tiles © Esri", max_zoom=19, show=base_satelite
-    ).add_to(mapa)
+    folium.TileLayer(_ESRI_IMAGERY, name="Imagem de satélite (Esri)", attr="Tiles © Esri", max_zoom=19).add_to(mapa)
 
     camada_poligonos = folium.FeatureGroup(name=f"Polígonos extraídos ({len(aneis)})")
     for i, anel in enumerate(aneis, start=1):

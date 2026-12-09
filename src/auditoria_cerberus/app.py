@@ -632,7 +632,6 @@ with col_mapa:
         datum_extracao=datuns["extracao"],
         datum_cerberus=datuns["cerberus"],
         poligono_montado=montagem["geom"] if montagem else None,
-        base_satelite=tem_poligono or n_pontos > 1,
     )
     legenda = [
         f":blue[● Pontos extraídos: {contagem['pontos_extraidos']}]",

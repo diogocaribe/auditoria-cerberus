@@ -31,15 +31,12 @@ def test_mapa_mede_a_distancia_entre_todos_os_pontos_exibidos():
     assert "Maior distância entre os pontos exibidos" in html
 
 
-def test_mapa_abre_so_na_camada_de_fundo_escolhida():
+def test_mapa_base_e_so_a_imagem_esri():
     import re
 
-    for satelite in (False, True):
-        html, _ = montar_mapa(None, None, None, altura=300, base_satelite=satelite)
-        urls = dict(re.findall(r'var (tile_layer_\w+) = L\.tileLayer\(\s*"([^"]+)', html))
-        ligadas = [urls[t] for t in re.findall(r"(tile_layer_\w+)\.addTo", html)]
-        assert len(ligadas) == 1
-        assert ("arcgisonline" in ligadas[0]) is satelite
+    html, _ = montar_mapa(None, None, None, altura=300)
+    camadas = re.findall(r'L\.tileLayer\(\s*"([^"]+)', html)
+    assert len(camadas) == 1 and "arcgisonline" in camadas[0]
 
 
 def test_botao_direito_copia_a_coordenada():
