@@ -30,15 +30,12 @@ ROTULOS = {
     "data_formacao": "Data de formação",
     "municipio": "Município",
     "uf": "UF",
-    "codigo_ibge": "Código IBGE",
     "num_procedimento_sei": "Procedimento SEI",
     "numero_sei": "Número SEI",
     "qtd_documentos_sei": "Documentos SEI",
     "emitido": "Emitido",
     "fundamento_legal": "Fundamento legal",
     "disposicao_infringida": "Disposição infringida",
-    "qtd_pontos": "Qtd. de pontos",
-    "atualizado_em": "Atualizado em",
     "orgao_autuante": "Órgão autuante",
     "dt_lavratura": "Data de lavratura",
     "dt_constatacao": "Data de constatação",
@@ -304,9 +301,9 @@ with col_cerberus:
                 {
                     k: auto.get(k)
                     for k in (
-                        "numero", "tipo_auto", "data_formacao", "municipio", "uf", "codigo_ibge",
+                        "numero", "tipo_auto", "data_formacao", "municipio", "uf",
                         "num_procedimento_sei", "numero_sei", "qtd_documentos_sei", "emitido",
-                        "fundamento_legal", "disposicao_infringida", "qtd_pontos", "atualizado_em",
+                        "fundamento_legal", "disposicao_infringida",
                     )
                 },
                 alt="Campos do auto de infração como registrados no Cerberus",
@@ -451,6 +448,10 @@ with col_mapa:
                     help=f"Datum das {descricao}. Só para exibição: o banco continua em SIRGAS 2000.",
                 )
 
+    # O mapa fica acima dos controles e das legendas, mas depende do número de
+    # polígonos escolhido abaixo dele: reserva o lugar agora e desenha no fim.
+    lugar_mapa = st.container()
+
     # Auto com vários pontos e sem polígono: monta polígonos com os pontos exibidos.
     # Quem confere indica quantas áreas o texto descreve (cada uma precisa de 3 pontos).
     n_pontos = len((geoms["pontos"] or {}).get("coordinates") or [])
@@ -503,10 +504,11 @@ with col_mapa:
             area = f": {numero_br(g['area_ha'], 4)} ha" if g["area_ha"] is not None else ""
             st.caption(f"Polígono {g['grupo']} · {g['n_distintos']} pontos distintos · {g['metodo']}{area}")
 
-    if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
-        st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")
-    st.iframe(
-        html_mapa,
-        height=ALTURA_PAINEL - 60,
-        alt="Mapa com pontos e polígonos extraídos do texto e as coordenadas do Cerberus",
-    )
+    with lugar_mapa:
+        if not any((contagem["pontos_extraidos"], contagem["poligonos_extraidos"], contagem["pontos_cerberus"])):
+            st.info("Nenhuma geometria para este processo.", icon=":material/location_off:")
+        st.iframe(
+            html_mapa,
+            height=ALTURA_PAINEL - 60,
+            alt="Mapa com pontos e polígonos extraídos do texto e as coordenadas do Cerberus",
+        )
