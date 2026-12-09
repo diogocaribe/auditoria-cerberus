@@ -324,7 +324,7 @@ with col_cerberus:
                 with st.container(border=True):
                     st.text(texto or "—")
             if auto.get("descricao") and auto["descricao"] != auto.get("texto_auto_infracao"):
-                with st.expander("Descrição no Cerberus"):
+                with st.expander("Descrição no Cerberus", expanded=True):
                     st.text(auto["descricao"])
 
             st.markdown("**Clientes vinculados**")
