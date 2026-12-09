@@ -57,6 +57,32 @@ def tabela_vertices(pontos: dict[str, Any] | None, grupos: list[dict[str, Any]])
     return _tipos(pd.DataFrame(linhas, columns=COLUNAS))
 
 
+def tabela_do_poligono(poligonos: dict[str, Any] | None) -> pd.DataFrame:
+    """Uma linha por vértice do polígono extraído, para corrigi-lo no rascunho.
+
+    ``poligonos`` é o Polygon ou MultiPolygon GeoJSON extraído do texto. Cada polígono
+    vira um número em ``poligono``, com os vértices do contorno externo na ordem em que
+    estão (sem o que fecha o contorno); buracos ficam de fora. Os pontos são numerados
+    em sequência, de 1 em diante, e têm origem "texto".
+    """
+    if not poligonos or not poligonos.get("coordinates"):
+        return _tipos(pd.DataFrame([], columns=COLUNAS))
+    coords = poligonos["coordinates"]
+    if poligonos["type"] == "Polygon":
+        coords = [coords]
+    linhas = []
+    for grupo, aneis in enumerate(coords, start=1):
+        anel = [(float(lon), float(lat)) for lon, lat, *_ in aneis[0]]
+        if len(anel) > 1 and anel[0] == anel[-1]:
+            anel.pop()
+        for ordem, (lon, lat) in enumerate(anel, start=1):
+            linhas.append({
+                "ponto": len(linhas) + 1, "poligono": grupo, "ordem": ordem,
+                "latitude": lat, "longitude": lon, "origem": ORIGEM_TEXTO,
+            })
+    return _tipos(pd.DataFrame(linhas, columns=COLUNAS))
+
+
 def _tipos(df: pd.DataFrame) -> pd.DataFrame:
     return df.astype({"ponto": "int64", "poligono": "Int64", "ordem": "Int64", "origem": "string"})
 

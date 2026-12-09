@@ -492,17 +492,22 @@ with col_mapa:
         # Resposta guardada por processo: voltar a um processo mostra o que já foi respondido.
         return st.segmented_control(rotulo, options=opcoes, key=f"{chave}_{processo_id}", help=ajuda)
 
-    def coerencia_com_terreno() -> None:
-        pergunta(
+    def coerencia_com_terreno() -> dict[str, Any] | None:
+        """Perguntas de coerência com o terreno; devolve o rascunho do polígono, se corrigido."""
+        corrigido = None
+        relacao = pergunta(
             "O polígono tem relação com o terreno?", ["Sim", "Não"], "geom_poligono_terreno",
             "Veja na imagem de satélite se o contorno acompanha o que aparece no terreno "
             "(área desmatada, cerca, construção…).",
         )
+        if relacao == "Não":
+            corrigido = corrigir_poligono_extraido()
         pergunta(
             "Os pontos têm coerência com o terreno?" if n_pontos > 1 else "O ponto tem coerência com o terreno?",
             ["Sim", "Não"], "geom_ponto_terreno",
             "Veja na imagem de satélite se o ponto cai no local descrito no auto.",
         )
+        return corrigido
 
     def montar_poligono(sugerido: dict[str, Any], *, passo_a_passo: bool) -> dict[str, Any]:
         """Rascunho dos polígonos montados com os pontos, editável na tela.
@@ -530,51 +535,17 @@ with col_mapa:
         if n_poligonos != automatico:
             sugerido = do_banco(db.poligono_dos_pontos, processo_id, datuns["extracao"], int(n_poligonos)) or sugerido
         # As edições valem para um número de polígonos e um datum: mudando, recomeçam.
-        # A tabela corrigida (na tela e no mapa) fica no Session State; arrastar um
-        # vértice no mapa troca a versão, e os editores recomeçam da tabela corrigida.
         chave_rascunho = f"rascunho_{processo_id}_{n_poligonos}_{datuns['extracao']}"
-        if chave_rascunho not in st.session_state:
-            st.session_state[chave_rascunho] = {
-                "vertices": montagem_mod.tabela_vertices(geoms["pontos"], sugerido["grupos"]),
-                "sugerido": sugerido["grupos"],
-                "versao": 0,
-            }
-        st.session_state["rascunho_em_edicao"] = chave_rascunho
-        rascunho = st.session_state[chave_rascunho]
-        vertices = rascunho["vertices"]
-        sufixo = f"{chave_rascunho}_{rascunho['versao']}"
-        colunas = {
-            "ponto": st.column_config.NumberColumn(
-                "Ponto", help="Número do vértice (tooltip do mapa): os extraídos na ordem do texto, depois os do mapa"
-            ),
-            "poligono": st.column_config.NumberColumn("Polígono", min_value=1, max_value=int(n_poligonos), step=1),
-            "ordem": st.column_config.NumberColumn(
-                "Ordem", min_value=1, step=1, help="Posição do vértice no contorno. Vazio: fora do polígono."
-            ),
-            "latitude": st.column_config.NumberColumn("Latitude", format="%.6f", min_value=-90.0, max_value=90.0),
-            "longitude": st.column_config.NumberColumn("Longitude", format="%.6f", min_value=-180.0, max_value=180.0),
-            "origem": st.column_config.TextColumn(
-                "Origem", help="texto: ponto extraído do auto; mapa: vértice inserido no mapa"
-            ),
-        }
+        vertices, sufixo = abrir_rascunho(
+            chave_rascunho, lambda: montagem_mod.tabela_vertices(geoms["pontos"], sugerido["grupos"])
+        )
+        colunas = colunas_rascunho(int(n_poligonos))
 
         if not passo_a_passo:
-            st.markdown("**Coordenadas do rascunho**")
-            st.caption(
-                "Edite polígono, ordem ou coordenada aqui ou no mapa: arraste um vértice para "
-                "movê-lo, a alça no meio de um lado para inserir outro, e use o botão direito "
-                "para tirá-lo do polígono. Tabela e mapa andam juntos."
+            return tabela_rascunho(
+                vertices, colunas, chave_rascunho, sufixo,
+                "Pontos extraídos com o polígono e a ordem no rascunho, todos editáveis",
             )
-            vertices = st.data_editor(
-                vertices,
-                column_config=colunas,
-                disabled=["ponto", "origem"],
-                hide_index=True,
-                num_rows="fixed",
-                key=f"editor_rascunho_{sufixo}",
-                alt="Pontos extraídos com o polígono e a ordem no rascunho, todos editáveis",
-            )
-            return _fechar_montagem(vertices, chave_rascunho)
 
         st.markdown("**2. Ordem dos vértices**")
         ordem_ok = pergunta(
@@ -612,6 +583,70 @@ with col_mapa:
 
         return _fechar_montagem(vertices, chave_rascunho)
 
+    def abrir_rascunho(chave_rascunho: str, original: Callable[[], pd.DataFrame]) -> tuple[pd.DataFrame, str]:
+        """Tabela do rascunho (criada com ``original`` na primeira vez) e o sufixo dos editores.
+
+        A tabela corrigida (na tela e no mapa) fica no Session State; uma edição no mapa
+        troca a versão, e os editores recomeçam da tabela corrigida.
+        """
+        if chave_rascunho not in st.session_state:
+            tabela = original()
+            st.session_state[chave_rascunho] = {"vertices": tabela, "original": tabela, "versao": 0}
+        st.session_state["rascunho_em_edicao"] = chave_rascunho
+        rascunho = st.session_state[chave_rascunho]
+        return rascunho["vertices"], f"{chave_rascunho}_{rascunho['versao']}"
+
+    def colunas_rascunho(n_poligonos: int) -> dict[str, Any]:
+        return {
+            "ponto": st.column_config.NumberColumn(
+                "Ponto", help="Número do vértice (tooltip do mapa): os extraídos na ordem do texto, depois os do mapa"
+            ),
+            "poligono": st.column_config.NumberColumn("Polígono", min_value=1, max_value=n_poligonos, step=1),
+            "ordem": st.column_config.NumberColumn(
+                "Ordem", min_value=1, step=1, help="Posição do vértice no contorno. Vazio: fora do polígono."
+            ),
+            "latitude": st.column_config.NumberColumn("Latitude", format="%.6f", min_value=-90.0, max_value=90.0),
+            "longitude": st.column_config.NumberColumn("Longitude", format="%.6f", min_value=-180.0, max_value=180.0),
+            "origem": st.column_config.TextColumn(
+                "Origem", help="texto: vértice extraído do auto; mapa: vértice inserido no mapa"
+            ),
+        }
+
+    def tabela_rascunho(
+        vertices: pd.DataFrame, colunas: dict[str, Any], chave_rascunho: str, sufixo: str, alt: str
+    ) -> dict[str, Any]:
+        """Tabela única do rascunho: polígono, ordem e coordenadas editáveis de uma vez."""
+        st.markdown("**Coordenadas do rascunho**")
+        st.caption(
+            "Edite polígono, ordem ou coordenada aqui ou no mapa: arraste um vértice para "
+            "movê-lo, a alça no meio de um lado para inserir outro, e use o botão direito "
+            "para tirá-lo do polígono. Tabela e mapa andam juntos."
+        )
+        vertices = st.data_editor(
+            vertices,
+            column_config=colunas,
+            disabled=["ponto", "origem"],
+            hide_index=True,
+            num_rows="fixed",
+            key=f"editor_rascunho_{sufixo}",
+            alt=alt,
+        )
+        return _fechar_montagem(vertices, chave_rascunho)
+
+    def corrigir_poligono_extraido() -> dict[str, Any] | None:
+        """Rascunho com os vértices do polígono extraído, para corrigi-lo na tela e no mapa."""
+        poligonos = geoms["poligonos"]
+        n_poligonos = len(poligonos["coordinates"]) if poligonos["type"] == "MultiPolygon" else 1
+        chave_rascunho = f"rascunho_poligono_{processo_id}_{datuns['extracao']}"
+        vertices, sufixo = abrir_rascunho(chave_rascunho, lambda: montagem_mod.tabela_do_poligono(poligonos))
+        if vertices.empty:
+            st.caption("O polígono extraído não tem vértices para corrigir.")
+            return None
+        return tabela_rascunho(
+            vertices, colunas_rascunho(n_poligonos), chave_rascunho, sufixo,
+            "Vértices do polígono extraído no rascunho: polígono, ordem e coordenadas editáveis",
+        )
+
     def _fechar_montagem(vertices: pd.DataFrame, chave_rascunho: str) -> dict[str, Any]:
         st.session_state[chave_rascunho]["vertices"] = vertices
         resultado = montagem_mod.montar(vertices)
@@ -627,7 +662,7 @@ with col_mapa:
                 icon=":material/undo:",
                 on_click=desfazer_correcoes,
                 args=(chave_rascunho,),
-                help="Volta o rascunho à sugestão automática, descartando o que foi editado na tabela e no mapa.",
+                help="Volta o rascunho ao que veio da extração, descartando o que foi editado na tabela e no mapa.",
             )
             st.button(
                 "Finalizar e salvar",
@@ -640,7 +675,7 @@ with col_mapa:
 
     def desfazer_correcoes(chave_rascunho: str) -> None:
         rascunho = st.session_state[chave_rascunho]
-        rascunho["vertices"] = montagem_mod.tabela_vertices(geoms["pontos"], rascunho["sugerido"])
+        rascunho["vertices"] = rascunho["original"]
         rascunho["versao"] += 1
 
     def pontos_formam_poligono(sugerido: dict[str, Any] | None, ajuda: str) -> str | None:
@@ -663,7 +698,7 @@ with col_mapa:
             if formam == "Sim" and sugerido:
                 montagem = montar_poligono(sugerido, passo_a_passo=True)
             elif formam == "Não" or not sugerido or not sugerido["geom"]:
-                coerencia_com_terreno()
+                montagem = coerencia_com_terreno()
     elif tem_poligono:
         with st.container(border=True):
             st.markdown("**:material/rule: Validação das geometrias · só polígono**")
@@ -672,7 +707,7 @@ with col_mapa:
                 "Veja na imagem de satélite se o contorno acompanha o que aparece no terreno.",
             )
             if correto == "Não":
-                st.caption("As coordenadas do polígono são mantidas como estão.")
+                montagem = corrigir_poligono_extraido()
     elif n_pontos > 1:
         with st.container(border=True):
             st.markdown("**:material/rule: Validação das geometrias · pontos**")

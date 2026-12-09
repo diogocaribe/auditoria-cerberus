@@ -8,6 +8,7 @@ from auditoria_cerberus.montagem import (
     inserir_vertice,
     mover_vertice,
     remover_vertice,
+    tabela_do_poligono,
     tabela_vertices,
     vertices_do_rascunho,
 )
@@ -44,6 +45,26 @@ def test_tabela_ponto_repetido_fica_fora():
     df = tabela_vertices(pontos, [{"grupo": 1, "geom": _poligono(QUADRADO)}])
     assert df["ordem"].tolist()[:4] == [1, 2, 3, 4]
     assert pd.isna(df.loc[4, "ordem"])
+
+
+def test_tabela_do_poligono_extraido():
+    triangulo = [(0.01, 0.0), (0.011, 0.0), (0.011, 0.001)]
+    multi = {
+        "type": "MultiPolygon",
+        "coordinates": [_poligono(QUADRADO)["coordinates"], _poligono(triangulo)["coordinates"]],
+    }
+    df = tabela_do_poligono(multi)
+    assert df["ponto"].tolist() == list(range(1, 8))
+    assert df["poligono"].tolist() == [1, 1, 1, 1, 2, 2, 2]
+    assert df["ordem"].tolist() == [1, 2, 3, 4, 1, 2, 3]
+    assert set(df["origem"]) == {"texto"}
+    assert montar(df)["area_ha"] == pytest.approx(montar(df)["grupos"][0]["area_ha"] * 1.5, rel=1e-3)
+
+
+def test_tabela_do_poligono_simples_e_vazio():
+    df = tabela_do_poligono(_poligono(QUADRADO))
+    assert list(zip(df["longitude"], df["latitude"])) == QUADRADO
+    assert tabela_do_poligono(None).empty
 
 
 def test_area_de_um_quadrado():
