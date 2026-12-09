@@ -28,9 +28,8 @@ TABELA_POR_TIPO = {
 
 GEOMETRIA_FILTROS = {
     "Todos": "",
-    "Com pontos": "st_numgeometries(a.pontos) <= 2 and a.poligonos is null",
+    "Pontos <= 2": "st_numgeometries(a.pontos) <= 2 and a.poligonos is null",
     "Mais de 3 pontos": "st_numgeometries(a.pontos) > 3 and a.poligonos is null",
-    "Com polígonos": "a.poligonos is not null",
     "Só polígonos": "a.poligonos is not null and a.pontos is null",
     "Pontos e polígonos": "a.pontos is not null and a.poligonos is not null",
     "Sem geometria": "a.pontos is null and a.poligonos is null",

@@ -329,5 +329,5 @@ def test_filtro_com_pontos(monkeypatch):
     chamadas = []
     monkeypatch.setattr(db, "_consultar", lambda sql, params=None: chamadas.append(sql) or [])
 
-    db.listar_processos.__wrapped__((), "Com pontos", False, False, "")
+    db.listar_processos.__wrapped__((), "Pontos <= 2", False, False, "")
     assert "st_numgeometries(a.pontos) <= 2 and a.poligonos is null" in chamadas[0]
