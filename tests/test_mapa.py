@@ -40,3 +40,11 @@ def test_mapa_abre_so_na_camada_de_fundo_escolhida():
         ligadas = [urls[t] for t in re.findall(r"(tile_layer_\w+)\.addTo", html)]
         assert len(ligadas) == 1
         assert ("arcgisonline" in ligadas[0]) is satelite
+
+
+def test_botao_direito_copia_a_coordenada():
+    html, _ = montar_mapa(None, None, None, altura=300, datum_extracao="SAD 69")
+
+    assert '.on("contextmenu"' in html
+    assert "navigator.clipboard.writeText" in html
+    assert "(SAD 69)" in html

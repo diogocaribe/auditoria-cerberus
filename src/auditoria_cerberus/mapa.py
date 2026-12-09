@@ -10,6 +10,7 @@ from itertools import combinations
 from typing import Any
 
 import folium
+from branca.element import MacroElement, Template
 
 COR_PONTO_EXTRAIDO = "#1d4ed8"  # azul
 COR_POLIGONO_EXTRAIDO = "#ea580c"  # laranja
@@ -22,6 +23,44 @@ RAIO_TERRA_M = 6_371_008.8  # raio médio (IUGG)
 _ESRI_IMAGERY = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 )
+
+
+class CopiarCoordenada(MacroElement):
+    """Botão direito no mapa copia "lat, lon" (6 casas) e mostra um aviso no ponto clicado."""
+
+    _template = Template("""
+        {% macro script(this, kwargs) %}
+        {{ this._parent.get_name() }}.on("contextmenu", function (e) {
+            var texto = e.latlng.lat.toFixed(6) + ", " + e.latlng.lng.toFixed(6);
+            var avisar = function (ok) {
+                L.popup({closeButton: false, autoClose: true})
+                    .setLatLng(e.latlng)
+                    .setContent((ok ? "Copiado: " : "Copie: ") + texto + " ({{ this.datum }})")
+                    .openOn({{ this._parent.get_name() }});
+            };
+            var reserva = function () {
+                var campo = document.createElement("textarea");
+                campo.value = texto;
+                document.body.appendChild(campo);
+                campo.select();
+                var ok = false;
+                try { ok = document.execCommand("copy"); } catch (err) {}
+                document.body.removeChild(campo);
+                avisar(ok);
+            };
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(texto).then(function () { avisar(true); }, reserva);
+            } else {
+                reserva();
+            }
+        });
+        {% endmacro %}
+    """)
+
+    def __init__(self, datum: str):
+        super().__init__()
+        self._name = "CopiarCoordenada"
+        self.datum = datum
 
 
 def _pontos(geojson: dict[str, Any] | None) -> list[tuple[float, float]]:
@@ -90,6 +129,8 @@ def montar_mapa(
     ``poligono_montado`` são os polígonos montados a partir dos pontos extraídos (em
     ``datum_extracao``); com ``mostrar_poligono_montado=False`` a camada vem desligada.
     Com ``base_satelite``, o mapa abre na imagem de satélite (para conferir o terreno).
+    O botão direito do mouse copia a coordenada clicada ("lat, lon") para a área de
+    transferência.
     A maior distância é medida entre todos os pontos desenhados (extraídos e do
     Cerberus), já nos datuns exibidos.
     """
@@ -180,6 +221,7 @@ def montar_mapa(
     camada_pontos.add_to(mapa)
 
     folium.LayerControl(collapsed=True).add_to(mapa)
+    CopiarCoordenada(datum_extracao).add_to(mapa)
 
     todos = pts + pts_cerberus + [p for anel in aneis + aneis_montados for p in anel]
     if todos:
